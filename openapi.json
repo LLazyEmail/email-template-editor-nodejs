@@ -3,7 +3,7 @@
   "info": {
     "title": "Email template editor API",
     "version": "3.0.0",
-    "description": "Stores email templates (each with its own tree and library of reusable elements) and renders a tree into one HTML email. Errors always have the ErrorResponse shape."
+    "description": "Stores email templates (each with its own tree and library of reusable elements), renders a tree into one HTML email and keeps a log of sent emails. Errors always have the ErrorResponse shape."
   },
   "servers": [
     {
@@ -191,7 +191,7 @@
         }
       },
       "delete": {
-        "summary": "Delete a template and its generated file",
+        "summary": "Delete a template and its generated file (sent-email log entries are kept)",
         "responses": {
           "204": {
             "description": "Done"
@@ -763,6 +763,154 @@
           }
         }
       }
+    },
+    "/templates/{templateId}/send": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Render the template and log it as sent (no email is delivered yet)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendEmailBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The log entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentEmailSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large (PAYLOAD_TOO_LARGE)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Template tree is empty (TREE_EMPTY)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sent-emails": {
+      "get": {
+        "summary": "List logged sends, newest first",
+        "responses": {
+          "200": {
+            "description": "Log entries without HTML",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SentEmailSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sent-emails/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Sent email id",
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get a logged send with its HTML snapshot",
+        "responses": {
+          "200": {
+            "description": "The log entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentEmail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -947,6 +1095,121 @@
         },
         "required": [
           "url"
+        ]
+      },
+      "SendEmailBody": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "minItems": 1,
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "email",
+              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+            }
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "to",
+          "subject"
+        ]
+      },
+      "SentEmailSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "templateId": {
+            "type": "string"
+          },
+          "templateName": {
+            "type": "string",
+            "description": "Template name at the time of sending"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subject": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "const": "logged",
+            "description": "Delivery is not configured yet; sends are only logged"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "templateId",
+          "templateName",
+          "to",
+          "subject",
+          "status",
+          "createdAt"
+        ]
+      },
+      "SentEmail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "templateId": {
+            "type": "string"
+          },
+          "templateName": {
+            "type": "string",
+            "description": "Template name at the time of sending"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subject": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "const": "logged",
+            "description": "Delivery is not configured yet; sends are only logged"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp"
+          },
+          "html": {
+            "type": "string",
+            "description": "Snapshot of the rendered template"
+          }
+        },
+        "required": [
+          "id",
+          "templateId",
+          "templateName",
+          "to",
+          "subject",
+          "status",
+          "createdAt",
+          "html"
         ]
       },
       "ErrorResponse": {

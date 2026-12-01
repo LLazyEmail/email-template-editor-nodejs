@@ -383,6 +383,7 @@ describe("templates", () => {
     ["patch", "/templates/nope/elements/el-1", { value: "x" }],
     ["delete", "/templates/nope/elements/el-1"],
     ["post", "/templates/nope/generate"],
+    ["post", "/templates/nope/send", { to: ["a@example.com"], subject: "Hi" }],
   ] as const)("%s %s returns 404 for an unknown template", async (method, url, body?: object) => {
     const before = await readFile(dbFile, "utf8");
     const res = await request(app)[method](url).send(body).expect(404);
@@ -447,6 +448,90 @@ describe("templates", () => {
     expect((await readTemplate()).elements).toEqual([
       { key: "el-1", title: "{{block}}", value: "changed" },
     ]);
+  });
+});
+
+describe("sent emails", () => {
+  const send = (templateId: string, body: object) =>
+    request(app).post(`/templates/${templateId}/send`).send(body);
+
+  it("POST /templates/:templateId/send logs the rendered template", async () => {
+    const res = await send("t1", {
+      to: ["a@example.com", "b@example.org"],
+      subject: "  Weekly menu  ",
+    }).expect(201);
+
+    expect(res.body).toEqual({
+      id: expect.stringMatching(/^[\w-]{36}$/),
+      templateId: "t1",
+      templateName: "Weekly menu",
+      to: ["a@example.com", "b@example.org"],
+      subject: "Weekly menu",
+      status: "logged",
+      createdAt: expect.any(String),
+    });
+
+    const expected = await readFile(
+      path.join(fixturesDir, "treeDataExample.expected.html"),
+      "utf8",
+    );
+    expect((await readDb()).sentEmails).toEqual([{ ...res.body, html: expected }]);
+    // Sending does not change the template.
+    expect((await readTemplate()).updatedAt).toBe(SEED_TIME);
+  });
+
+  it("POST /templates/:templateId/send returns 422 for an empty tree", async () => {
+    await request(app).put(`${T1}/tree`).send({ treeData: [] }).expect(204);
+    const res = await send("t1", { to: ["a@example.com"], subject: "Hi" }).expect(422);
+    expect(res.body.error.code).toBe("TREE_EMPTY");
+    expect((await readDb()).sentEmails).toEqual([]);
+  });
+
+  it.each([
+    [{ subject: "Hi" }, "to"],
+    [{ to: [], subject: "Hi" }, "to"],
+    [{ to: ["not-an-email"], subject: "Hi" }, "to.0"],
+    [{ to: ["a@example.com", "x@"], subject: "Hi" }, "to.1"],
+    [{ to: Array.from({ length: 51 }, (_, i) => `u${i}@example.com`), subject: "Hi" }, "to"],
+    [{ to: ["a@example.com"] }, "subject"],
+    [{ to: ["a@example.com"], subject: "   " }, "subject"],
+    [{ to: ["a@example.com"], subject: "x".repeat(301) }, "subject"],
+  ])("POST /templates/:templateId/send rejects %j with 400", async (body, field) => {
+    const res = await send("t1", body).expect(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.map((d: { path: string }) => d.path)).toContain(field);
+    expect((await readDb()).sentEmails).toEqual([]);
+  });
+
+  it("GET /sent-emails lists summaries without html, newest first", async () => {
+    await request(app).get("/sent-emails").expect(200, []);
+
+    const first = await send("t1", { to: ["a@example.com"], subject: "First" }).expect(201);
+    const second = await send("t1", { to: ["b@example.com"], subject: "Second" }).expect(201);
+
+    const res = await request(app).get("/sent-emails").expect(200);
+    expect(res.body).toEqual([second.body, first.body]);
+    expect(res.body[0]).not.toHaveProperty("html");
+  });
+
+  it("GET /sent-emails/:id returns the entry with its html", async () => {
+    const sent = await send("t1", { to: ["a@example.com"], subject: "Hi" }).expect(201);
+    const res = await request(app).get(`/sent-emails/${sent.body.id}`).expect(200);
+    expect(res.body).toEqual({ ...sent.body, html: expect.stringContaining("<") });
+  });
+
+  it("GET /sent-emails/:id returns 404 for an unknown id", async () => {
+    const res = await request(app).get("/sent-emails/nope").expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("keeps log entries after their template is deleted or renamed", async () => {
+    const sent = await send("t1", { to: ["a@example.com"], subject: "Hi" }).expect(201);
+    await request(app).delete("/templates/t1").expect(204);
+
+    const res = await request(app).get(`/sent-emails/${sent.body.id}`).expect(200);
+    expect(res.body).toMatchObject({ templateId: "t1", templateName: "Weekly menu" });
+    expect((await request(app).get("/sent-emails")).body).toHaveLength(1);
   });
 });
 

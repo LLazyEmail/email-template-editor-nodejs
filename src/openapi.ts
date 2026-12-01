@@ -4,6 +4,11 @@ import {
   updateElementBodySchema,
 } from "./modules/elements/elements.schemas.js";
 import {
+  sendEmailBodySchema,
+  sentEmailSchema,
+  sentEmailSummarySchema,
+} from "./modules/sent-emails/sent-emails.schemas.js";
+import {
   TEMPLATE_ID_PATTERN,
   createTemplateBodySchema,
   templateSummarySchema,
@@ -52,6 +57,9 @@ const components = {
   CreateElementBody: createElementBodySchema,
   UpdateElementBody: updateElementBodySchema,
   GenerateResponse: generateResponseSchema,
+  SendEmailBody: sendEmailBodySchema,
+  SentEmailSummary: sentEmailSummarySchema,
+  SentEmail: sentEmailSchema,
   ErrorResponse: errorResponseSchema,
   Health: healthSchema,
 } satisfies Record<string, z.ZodType>;
@@ -89,6 +97,7 @@ const pathParam = (name: string, description: string, schema: object) => ({
 });
 
 const keyParam = (what: string) => pathParam("key", `${what} key, URL-encoded`, { minLength: 1 });
+const idParam = (what: string) => pathParam("id", `${what} id`, { minLength: 1 });
 const templateIdParam = pathParam("templateId", "Template id", {
   pattern: TEMPLATE_ID_PATTERN.source,
 });
@@ -122,7 +131,7 @@ export function buildOpenApiDocument() {
       title: "Email template editor API",
       version: "3.0.0",
       description:
-        "Stores email templates (each with its own tree and library of reusable elements) and renders a tree into one HTML email. Errors always have the ErrorResponse shape.",
+        "Stores email templates (each with its own tree and library of reusable elements), renders a tree into one HTML email and keeps a log of sent emails. Errors always have the ErrorResponse shape.",
     },
     servers: [{ url: "http://localhost:9000", description: "Local development" }],
     paths: {
@@ -169,7 +178,7 @@ export function buildOpenApiDocument() {
           responses: { ...noContent, ...errors(400, 404) },
         },
         delete: {
-          summary: "Delete a template and its generated file",
+          summary: "Delete a template and its generated file (sent-email log entries are kept)",
           responses: { ...noContent, ...errors(400, 404) },
         },
       },
@@ -248,6 +257,38 @@ export function buildOpenApiDocument() {
           responses: {
             "200": { description: "Link to the generated file", ...json(ref("GenerateResponse")) },
             ...errors(400, 404, 422),
+          },
+        },
+      },
+      "/templates/{templateId}/send": {
+        parameters: [templateIdParam],
+        post: {
+          summary: "Render the template and log it as sent (no email is delivered yet)",
+          requestBody: body("SendEmailBody"),
+          responses: {
+            "201": { description: "The log entry", ...json(ref("SentEmailSummary")) },
+            ...errors(400, 404, 413, 422),
+          },
+        },
+      },
+      "/sent-emails": {
+        get: {
+          summary: "List logged sends, newest first",
+          responses: {
+            "200": {
+              description: "Log entries without HTML",
+              ...json(arrayOf("SentEmailSummary")),
+            },
+          },
+        },
+      },
+      "/sent-emails/{id}": {
+        parameters: [idParam("Sent email")],
+        get: {
+          summary: "Get a logged send with its HTML snapshot",
+          responses: {
+            "200": { description: "The log entry", ...json(ref("SentEmail")) },
+            ...errors(400, 404),
           },
         },
       },
