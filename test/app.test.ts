@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Express } from "express";
@@ -7,11 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createLogger } from "../src/common/logger.js";
 import { loadConfig } from "../src/config/env.js";
-import type { DbData, TreeNode } from "../src/storage/db.types.js";
+import type { DbData, Template, TreeNode } from "../src/storage/db.types.js";
 import { JsonFileStore } from "../src/storage/json-file-store.js";
 import type { TemplateStore } from "../src/storage/template-store.js";
 
 const fixturesDir = path.join(import.meta.dirname, "fixtures");
+const SEED_TIME = "2026-01-01T00:00:00.000Z";
+const T1 = "/templates/t1";
 
 let dir: string;
 let dbFile: string;
@@ -37,16 +39,43 @@ async function readDb(): Promise<DbData> {
   return JSON.parse(await readFile(dbFile, "utf8")) as DbData;
 }
 
+type Summary = { id: string; name: string; createdAt: string; updatedAt: string };
+
+async function createTemplate(name: string): Promise<Summary> {
+  const res = await request(app).post("/templates").send({ name }).expect(201);
+  return res.body as Summary;
+}
+
+/** Puts t1's updatedAt back to the seed value, to see whether the next call bumps it. */
+async function resetUpdatedAt(): Promise<void> {
+  const db = await readDb();
+  db.templates[0]!.updatedAt = SEED_TIME;
+  await writeFile(dbFile, JSON.stringify(db));
+}
+
+async function readTemplate(id = "t1"): Promise<Template> {
+  const template = (await readDb()).templates.find((item) => item.id === id);
+  if (!template) throw new Error(`Template ${id} is not in db.json`);
+  return template;
+}
+
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "api-test-"));
   dbFile = path.join(dir, "db.json");
   publicDir = path.join(dir, "public");
   const tree = JSON.parse(await readFile(path.join(fixturesDir, "treeDataExample.json"), "utf8"));
   const db: DbData = {
-    recipeTemplate: {
-      tree,
-      options: [{ key: "el-1", title: "{{block}}", value: "<div>block</div>" }],
-    },
+    templates: [
+      {
+        id: "t1",
+        name: "Weekly menu",
+        tree,
+        elements: [{ key: "el-1", title: "{{block}}", value: "<div>block</div>" }],
+        createdAt: SEED_TIME,
+        updatedAt: SEED_TIME,
+      },
+    ],
+    sentEmails: [],
   };
   await writeFile(dbFile, JSON.stringify(db));
   app = buildApp();
@@ -62,20 +91,20 @@ describe("GET /health", () => {
   });
 });
 
-describe("tree", () => {
+describe("tree (/templates/:templateId/tree)", () => {
   it("GET /tree returns the stored tree", async () => {
-    const res = await request(app).get("/tree").expect(200);
+    const res = await request(app).get(`${T1}/tree`).expect(200);
     expect(res.body[0].key).toBe("0-0");
   });
 
   it("PUT /tree replaces the tree", async () => {
     const treeData = [{ key: "1", title: "root", value: "<p></p>", children: [] }];
-    await request(app).put("/tree").send({ treeData }).expect(204);
-    expect((await readDb()).recipeTemplate.tree).toEqual(treeData);
+    await request(app).put(`${T1}/tree`).send({ treeData }).expect(204);
+    expect((await readTemplate()).tree).toEqual(treeData);
   });
 
   it("PUT /tree rejects a missing treeData with 400", async () => {
-    const res = await request(app).put("/tree").send({}).expect(400);
+    const res = await request(app).put(`${T1}/tree`).send({}).expect(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
     expect(res.body.error.details[0]).toMatchObject({ location: "body", path: "treeData" });
   });
@@ -83,7 +112,7 @@ describe("tree", () => {
   it("PUT /tree rejects duplicate keys with 409", async () => {
     const node = { key: "dup", title: "t", value: "v" };
     await request(app)
-      .put("/tree")
+      .put(`${T1}/tree`)
       .send({ treeData: [node, node] })
       .expect(409);
   });
@@ -91,17 +120,20 @@ describe("tree", () => {
   it("POST /tree/nodes adds a child node", async () => {
     const item = { key: "new", title: "{{new}}", value: "N", children: [] };
     const res = await request(app)
-      .post("/tree/nodes")
+      .post(`${T1}/tree/nodes`)
       .send({ parentKey: "0-0-0", item })
       .expect(201);
     expect(res.body).toEqual(item);
-    const parent = (await readDb()).recipeTemplate.tree[0]!.children![0]!;
+    const parent = (await readTemplate()).tree[0]!.children![0]!;
     expect(parent.children!.at(-1)).toEqual(item);
   });
 
   it("POST /tree/nodes stores a missing child value as an empty string", async () => {
     const item = { key: "new", title: "{{new}}", children: [{ key: "child", title: "{{c}}" }] };
-    const res = await request(app).post("/tree/nodes").send({ parentKey: "0-0", item }).expect(201);
+    const res = await request(app)
+      .post(`${T1}/tree/nodes`)
+      .send({ parentKey: "0-0", item })
+      .expect(201);
     expect(res.body).toEqual({
       key: "new",
       title: "{{new}}",
@@ -113,7 +145,7 @@ describe("tree", () => {
   it("POST /tree/nodes returns 404 for an unknown parent", async () => {
     const item = { key: "new", title: "t", value: "v" };
     const res = await request(app)
-      .post("/tree/nodes")
+      .post(`${T1}/tree/nodes`)
       .send({ parentKey: "nope", item })
       .expect(404);
     expect(res.body.error.code).toBe("NOT_FOUND");
@@ -121,75 +153,78 @@ describe("tree", () => {
 
   it("POST /tree/nodes returns 409 when the key already exists", async () => {
     const item = { key: "0-0-0-0", title: "t", value: "v" };
-    await request(app).post("/tree/nodes").send({ parentKey: "0-0", item }).expect(409);
+    await request(app).post(`${T1}/tree/nodes`).send({ parentKey: "0-0", item }).expect(409);
   });
 
   it("PATCH /tree/nodes/:key updates title and value", async () => {
     await request(app)
-      .patch("/tree/nodes/0-0-0-0")
+      .patch(`${T1}/tree/nodes/0-0-0-0`)
       .send({ title: "{{oneBlock}}", value: "<b>changed</b>" })
       .expect(204);
-    const node = (await readDb()).recipeTemplate.tree[0]!.children![0]!.children![0]!;
+    const node = (await readTemplate()).tree[0]!.children![0]!.children![0]!;
     expect(node).toMatchObject({ title: "{{oneBlock}}", value: "<b>changed</b>" });
   });
 
   it("PATCH /tree/nodes/:key handles URL-encoded keys", async () => {
     const key = "2023-03-12T13:59:38.929Z3";
     const item: TreeNode = { key, title: "t", value: "v" };
-    await request(app).post("/tree/nodes").send({ parentKey: "0-0", item }).expect(201);
+    await request(app).post(`${T1}/tree/nodes`).send({ parentKey: "0-0", item }).expect(201);
     await request(app)
-      .patch(`/tree/nodes/${encodeURIComponent(key)}`)
+      .patch(`${T1}/tree/nodes/${encodeURIComponent(key)}`)
       .send({ value: "v2" })
       .expect(204);
   });
 
   it("PATCH /tree/nodes/:key requires at least one field", async () => {
-    await request(app).patch("/tree/nodes/0-0-0-0").send({}).expect(400);
+    await request(app).patch(`${T1}/tree/nodes/0-0-0-0`).send({}).expect(400);
   });
 
   it("PATCH /tree/nodes/:key returns 404 for an unknown node", async () => {
-    await request(app).patch("/tree/nodes/nope").send({ value: "x" }).expect(404);
+    await request(app).patch(`${T1}/tree/nodes/nope`).send({ value: "x" }).expect(404);
   });
 
   it("DELETE /tree/nodes/:key removes a node", async () => {
-    await request(app).delete("/tree/nodes/0-0-0-2").expect(204);
-    const items = (await readDb()).recipeTemplate.tree[0]!.children![0]!;
+    await request(app).delete(`${T1}/tree/nodes/0-0-0-2`).expect(204);
+    const items = (await readTemplate()).tree[0]!.children![0]!;
     expect(items.children!.map((n) => n.key)).toEqual(["0-0-0-0", "0-0-0-1"]);
   });
 
   it("DELETE /tree/nodes/:key returns 404 for an unknown node", async () => {
-    await request(app).delete("/tree/nodes/nope").expect(404);
+    await request(app).delete(`${T1}/tree/nodes/nope`).expect(404);
   });
 });
 
-describe("elements", () => {
+describe("elements (/templates/:templateId/elements)", () => {
   it("GET /elements lists elements", async () => {
-    const res = await request(app).get("/elements").expect(200);
+    const res = await request(app).get(`${T1}/elements`).expect(200);
     expect(res.body).toEqual([{ key: "el-1", title: "{{block}}", value: "<div>block</div>" }]);
   });
 
   it("POST /elements creates an element and strips unknown fields", async () => {
     const element = { key: "el-2", title: "{{x}}", value: "<i>x</i>" };
     const res = await request(app)
-      .post("/elements")
+      .post(`${T1}/elements`)
       .send({ ...element, extra: 1 })
       .expect(201);
     expect(res.body).toEqual(element);
-    expect((await readDb()).recipeTemplate.options.at(-1)).toEqual(element);
+    expect((await readTemplate()).elements.at(-1)).toEqual(element);
   });
 
   it("POST /elements returns 409 for a duplicate key", async () => {
-    await request(app).post("/elements").send({ key: "el-1", title: "t", value: "v" }).expect(409);
+    await request(app)
+      .post(`${T1}/elements`)
+      .send({ key: "el-1", title: "t", value: "v" })
+      .expect(409);
   });
 
   it("POST /elements returns 400 for an invalid body", async () => {
-    const res = await request(app).post("/elements").send({ key: "" }).expect(400);
+    const res = await request(app).post(`${T1}/elements`).send({ key: "" }).expect(400);
     expect(res.body.error.details.map((d: { path: string }) => d.path)).toEqual(["key", "title"]);
   });
 
   it("PATCH /elements/:key updates an element", async () => {
-    await request(app).patch("/elements/el-1").send({ value: "<p>new</p>" }).expect(204);
-    expect((await readDb()).recipeTemplate.options[0]).toEqual({
+    await request(app).patch(`${T1}/elements/el-1`).send({ value: "<p>new</p>" }).expect(204);
+    expect((await readTemplate()).elements[0]).toEqual({
       key: "el-1",
       title: "{{block}}",
       value: "<p>new</p>",
@@ -197,41 +232,221 @@ describe("elements", () => {
   });
 
   it("PATCH /elements/:key returns 404 for an unknown element", async () => {
-    await request(app).patch("/elements/nope").send({ value: "x" }).expect(404);
+    await request(app).patch(`${T1}/elements/nope`).send({ value: "x" }).expect(404);
   });
 
   it("DELETE /elements/:key removes an element", async () => {
-    await request(app).delete("/elements/el-1").expect(204);
-    expect((await readDb()).recipeTemplate.options).toEqual([]);
+    await request(app).delete(`${T1}/elements/el-1`).expect(204);
+    expect((await readTemplate()).elements).toEqual([]);
   });
 
   it("DELETE /elements/:key returns 404 for an unknown element", async () => {
-    await request(app).delete("/elements/nope").expect(404);
+    await request(app).delete(`${T1}/elements/nope`).expect(404);
   });
 });
 
-describe("POST /generate", () => {
-  it("writes the HTML file and returns a URL that serves it", async () => {
-    const res = await request(app).post("/generate").expect(200);
+describe("POST /templates/:templateId/generate", () => {
+  it("writes <templateId>.html and returns a URL that serves it", async () => {
+    const res = await request(app).post(`${T1}/generate`).expect(200);
     const url = new URL(res.body.url);
-    expect(url.pathname).toBe("/generated/nmtgTemplate.html");
+    expect(url.pathname).toBe("/generated/t1.html");
 
     const expected = await readFile(
       path.join(fixturesDir, "treeDataExample.expected.html"),
       "utf8",
     );
-    expect(await readFile(path.join(publicDir, "generated/nmtgTemplate.html"), "utf8")).toBe(
-      expected,
-    );
+    expect(await readFile(path.join(publicDir, "generated/t1.html"), "utf8")).toBe(expected);
 
     const page = await request(app).get(url.pathname).expect(200);
     expect(page.text).toBe(expected);
   });
 
+  it("writes a separate file for each template", async () => {
+    const other = await createTemplate("Other");
+    const treeData = [{ key: "1", title: "root", value: "<p>other</p>" }];
+    await request(app).put(`/templates/${other.id}/tree`).send({ treeData }).expect(204);
+
+    const first = await request(app).post(`${T1}/generate`).expect(200);
+    const second = await request(app).post(`/templates/${other.id}/generate`).expect(200);
+
+    expect(new URL(second.body.url).pathname).toBe(`/generated/${other.id}.html`);
+    expect(second.body.url).not.toBe(first.body.url);
+    expect(await readFile(path.join(publicDir, `generated/${other.id}.html`), "utf8")).toBe(
+      "<p>other</p>",
+    );
+  });
+
   it("returns 422 when the tree is empty", async () => {
-    await request(app).put("/tree").send({ treeData: [] }).expect(204);
-    const res = await request(app).post("/generate").expect(422);
+    await request(app).put(`${T1}/tree`).send({ treeData: [] }).expect(204);
+    const res = await request(app).post(`${T1}/generate`).expect(422);
     expect(res.body.error.code).toBe("TREE_EMPTY");
+  });
+});
+
+describe("templates", () => {
+  it("GET /templates lists summaries without tree or elements", async () => {
+    const res = await request(app).get("/templates").expect(200);
+    expect(res.body).toEqual([
+      { id: "t1", name: "Weekly menu", createdAt: SEED_TIME, updatedAt: SEED_TIME },
+    ]);
+  });
+
+  it("GET /templates lists the most recently changed template first", async () => {
+    const db = await readDb();
+    const at = (day: string) => `2026-01-${day}T00:00:00.000Z`;
+    db.templates.push(
+      { ...db.templates[0]!, id: "t2", createdAt: at("02"), updatedAt: at("05") },
+      { ...db.templates[0]!, id: "t3", createdAt: at("03"), updatedAt: at("03") },
+    );
+    await writeFile(dbFile, JSON.stringify(db));
+    const ids = async () =>
+      ((await request(app).get("/templates").expect(200)).body as Summary[]).map((t) => t.id);
+
+    expect(await ids()).toEqual(["t2", "t3", "t1"]);
+
+    await request(app).patch("/templates/t1").send({ name: "Renamed" }).expect(204);
+    expect(await ids()).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("POST /templates creates an empty template", async () => {
+    const res = await request(app).post("/templates").send({ name: "  Newsletter  " }).expect(201);
+    expect(res.body).toEqual({
+      id: expect.stringMatching(/^[\w-]{36}$/),
+      name: "Newsletter",
+      createdAt: expect.any(String),
+      updatedAt: res.body.createdAt,
+    });
+    expect(await readTemplate(res.body.id)).toMatchObject({ tree: [], elements: [] });
+    await request(app).get(`/templates/${res.body.id}/tree`).expect(200, []);
+    await request(app).get(`/templates/${res.body.id}/elements`).expect(200, []);
+  });
+
+  it("POST /templates validates the name", async () => {
+    for (const name of [undefined, "", "   ", "x".repeat(201)]) {
+      const res = await request(app).post("/templates").send({ name }).expect(400);
+      expect(res.body.error.details[0]).toMatchObject({ location: "body", path: "name" });
+    }
+  });
+
+  it("GET /templates/:templateId returns the summary", async () => {
+    await request(app)
+      .get("/templates/t1")
+      .expect(200, { id: "t1", name: "Weekly menu", createdAt: SEED_TIME, updatedAt: SEED_TIME });
+  });
+
+  it("PATCH /templates/:templateId renames and bumps updatedAt", async () => {
+    await request(app).patch("/templates/t1").send({ name: "Menu #2" }).expect(204);
+    const template = await readTemplate();
+    expect(template.name).toBe("Menu #2");
+    expect(template.updatedAt > SEED_TIME).toBe(true);
+    expect(template.createdAt).toBe(SEED_TIME);
+  });
+
+  it("PATCH /templates/:templateId rejects an empty name", async () => {
+    await request(app).patch("/templates/t1").send({ name: "" }).expect(400);
+  });
+
+  it("DELETE /templates/:templateId removes the template and its generated file", async () => {
+    await request(app).post(`${T1}/generate`).expect(200);
+    const file = path.join(publicDir, "generated/t1.html");
+    await expect(stat(file)).resolves.toBeDefined();
+
+    await request(app).delete("/templates/t1").expect(204);
+
+    expect((await readDb()).templates).toEqual([]);
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    await request(app).get("/templates/t1").expect(404);
+  });
+
+  it("DELETE /templates/:templateId works when nothing was generated", async () => {
+    await request(app).delete("/templates/t1").expect(204);
+  });
+
+  it("rejects a malformed template id with 400", async () => {
+    const res = await request(app)
+      .get(`/templates/${encodeURIComponent("../t1")}`)
+      .expect(400);
+    expect(res.body.error.details[0]).toMatchObject({ location: "params", path: "templateId" });
+  });
+
+  it.each([
+    ["get", "/templates/nope"],
+    ["patch", "/templates/nope", { name: "x" }],
+    ["delete", "/templates/nope"],
+    ["get", "/templates/nope/tree"],
+    ["put", "/templates/nope/tree", { treeData: [] }],
+    ["post", "/templates/nope/tree/nodes", { parentKey: "0-0", item: { key: "k", title: "t" } }],
+    ["patch", "/templates/nope/tree/nodes/0-0", { value: "x" }],
+    ["delete", "/templates/nope/tree/nodes/0-0"],
+    ["get", "/templates/nope/elements"],
+    ["post", "/templates/nope/elements", { key: "k", title: "t" }],
+    ["patch", "/templates/nope/elements/el-1", { value: "x" }],
+    ["delete", "/templates/nope/elements/el-1"],
+    ["post", "/templates/nope/generate"],
+  ] as const)("%s %s returns 404 for an unknown template", async (method, url, body?: object) => {
+    const before = await readFile(dbFile, "utf8");
+    const res = await request(app)[method](url).send(body).expect(404);
+    expect(res.body.error).toMatchObject({
+      code: "NOT_FOUND",
+      message: 'Template "nope" not found',
+    });
+    expect(await readFile(dbFile, "utf8")).toBe(before);
+  });
+
+  it("bumps updatedAt on every tree and element change", async () => {
+    const changes: [string, string, object?][] = [
+      ["put", "/tree", { treeData: [{ key: "1", title: "root", value: "" }] }],
+      ["post", "/tree/nodes", { parentKey: "1", item: { key: "2", title: "t" } }],
+      ["patch", "/tree/nodes/2", { value: "x" }],
+      ["delete", "/tree/nodes/2"],
+      ["post", "/elements", { key: "el-2", title: "t" }],
+      ["patch", "/elements/el-2", { value: "x" }],
+      ["delete", "/elements/el-2"],
+    ];
+    for (const [method, url, body] of changes) {
+      await resetUpdatedAt();
+      const call = request(app)[method as "post"](`${T1}${url}`);
+      expect((await call.send(body)).status, `${method} ${url}`).toBeLessThan(300);
+      expect((await readTemplate()).updatedAt > SEED_TIME, `${method} ${url}`).toBe(true);
+    }
+  });
+
+  it("keeps node and element keys separate between templates", async () => {
+    const other = await createTemplate("Other");
+    const root = { key: "1", title: "root", value: "<p>{{a}}</p>" };
+
+    // Same keys in two templates do not clash.
+    await request(app)
+      .put(`${T1}/tree`)
+      .send({ treeData: [root] })
+      .expect(204);
+    await request(app)
+      .put(`/templates/${other.id}/tree`)
+      .send({ treeData: [root] })
+      .expect(204);
+    const child = { key: "a", title: "{{a}}", value: "A" };
+    await request(app).post(`${T1}/tree/nodes`).send({ parentKey: "1", item: child }).expect(201);
+    await request(app)
+      .post(`/templates/${other.id}/tree/nodes`)
+      .send({ parentKey: "1", item: child })
+      .expect(201);
+    await request(app)
+      .post(`/templates/${other.id}/elements`)
+      .send({ key: "el-1", title: "{{other}}" })
+      .expect(201);
+
+    // Changes to one template do not touch the other.
+    await request(app).delete(`/templates/${other.id}/tree/nodes/a`).expect(204);
+    await request(app).patch(`${T1}/elements/el-1`).send({ value: "changed" }).expect(204);
+
+    expect((await readTemplate()).tree[0]!.children).toEqual([child]);
+    expect((await readTemplate(other.id)).tree[0]!.children).toEqual([]);
+    await request(app)
+      .get(`/templates/${other.id}/elements`)
+      .expect(200, [{ key: "el-1", title: "{{other}}", value: "" }]);
+    expect((await readTemplate()).elements).toEqual([
+      { key: "el-1", title: "{{block}}", value: "changed" },
+    ]);
   });
 });
 
@@ -258,7 +473,7 @@ describe("cross-cutting behaviour", () => {
 
   it("returns 400 INVALID_JSON for a malformed body", async () => {
     const res = await request(app)
-      .post("/elements")
+      .post(`${T1}/elements`)
       .set("Content-Type", "application/json")
       .send("{bad")
       .expect(400);
@@ -268,7 +483,7 @@ describe("cross-cutting behaviour", () => {
   it("returns 413 when the body exceeds the limit", async () => {
     const small = buildApp(undefined, { BODY_LIMIT: "1kb" });
     const res = await request(small)
-      .post("/elements")
+      .post(`${T1}/elements`)
       .send({ key: "k", title: "t", value: "x".repeat(2048) })
       .expect(413);
     expect(res.body.error.code).toBe("PAYLOAD_TOO_LARGE");
@@ -280,7 +495,7 @@ describe("cross-cutting behaviour", () => {
       update: () => Promise.reject(new Error("disk on fire")),
     };
     const res = await request(buildApp(broken, { NODE_ENV: "production" }))
-      .get("/tree")
+      .get(`${T1}/tree`)
       .expect(500);
     expect(res.body.error).toMatchObject({
       code: "INTERNAL_ERROR",

@@ -1,6 +1,6 @@
 {
   "name": "email-template-editor-nodejs",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "REST API for the LLazyEmail email template editor",
   "private": true,
   "type": "module",

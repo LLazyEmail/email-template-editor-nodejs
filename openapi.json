@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Email template editor API",
-    "version": "2.0.0",
-    "description": "Stores the template tree and the library of reusable elements, and renders the tree into one HTML email. Errors always have the ErrorResponse shape."
+    "version": "3.0.0",
+    "description": "Stores email templates (each with its own tree and library of reusable elements) and renders a tree into one HTML email. Errors always have the ErrorResponse shape."
   },
   "servers": [
     {
@@ -39,9 +39,201 @@
         }
       }
     },
-    "/tree": {
+    "/templates": {
       "get": {
-        "summary": "Get the whole template tree",
+        "summary": "List templates, most recently changed first",
+        "responses": {
+          "200": {
+            "description": "Template summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TemplateSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an empty template",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTemplateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large (PAYLOAD_TOO_LARGE)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/templates/{templateId}": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get a template's name and timestamps",
+        "responses": {
+          "200": {
+            "description": "Template summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Rename a template",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTemplateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a template and its generated file",
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/templates/{templateId}/tree": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get the template's whole tree",
         "responses": {
           "200": {
             "description": "Root nodes",
@@ -55,11 +247,31 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
       "put": {
-        "summary": "Replace the whole template tree",
+        "summary": "Replace the template's whole tree",
         "requestBody": {
           "required": true,
           "content": {
@@ -76,6 +288,16 @@
           },
           "400": {
             "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -107,7 +329,19 @@
         }
       }
     },
-    "/tree/nodes": {
+    "/templates/{templateId}/tree/nodes": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
       "post": {
         "summary": "Add a node under a parent",
         "requestBody": {
@@ -142,7 +376,7 @@
             }
           },
           "404": {
-            "description": "Not found (NOT_FOUND)",
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -174,8 +408,18 @@
         }
       }
     },
-    "/tree/nodes/{key}": {
+    "/templates/{templateId}/tree/nodes/{key}": {
       "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        },
         {
           "name": "key",
           "in": "path",
@@ -214,7 +458,7 @@
             }
           },
           "404": {
-            "description": "Not found (NOT_FOUND)",
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -231,8 +475,18 @@
           "204": {
             "description": "Done"
           },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Not found (NOT_FOUND)",
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -244,9 +498,21 @@
         }
       }
     },
-    "/elements": {
+    "/templates/{templateId}/elements": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
       "get": {
-        "summary": "List library elements",
+        "summary": "List the template's library elements",
         "responses": {
           "200": {
             "description": "All elements",
@@ -257,6 +523,26 @@
                   "items": {
                     "$ref": "#/components/schemas/Element"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -296,6 +582,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Key already exists (CONFLICT)",
             "content": {
@@ -319,8 +615,18 @@
         }
       }
     },
-    "/elements/{key}": {
+    "/templates/{templateId}/elements/{key}": {
       "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        },
         {
           "name": "key",
           "in": "path",
@@ -359,7 +665,7 @@
             }
           },
           "404": {
-            "description": "Not found (NOT_FOUND)",
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -376,8 +682,18 @@
           "204": {
             "description": "Done"
           },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Not found (NOT_FOUND)",
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
             "content": {
               "application/json": {
                 "schema": {
@@ -389,9 +705,21 @@
         }
       }
     },
-    "/generate": {
+    "/templates/{templateId}/generate": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
       "post": {
-        "summary": "Render the tree into an HTML file and return its URL",
+        "summary": "Render the tree into <templateId>.html and return its URL",
         "responses": {
           "200": {
             "description": "Link to the generated file",
@@ -399,6 +727,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GenerateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -419,6 +767,59 @@
   },
   "components": {
     "schemas": {
+      "TemplateSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "CreateTemplateBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "UpdateTemplateBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
       "TreeNode": {
         "type": "object",
         "properties": {
