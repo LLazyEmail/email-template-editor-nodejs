@@ -3,7 +3,7 @@
 > **Audience:** AI coding agents (Claude Code, Cursor, Copilot, Codex) and people working on this repository.
 > **Purpose:** enough context to make safe, consistent changes without rediscovering the layout.
 
-REST API for the [email template editor](https://github.com/LLazyEmail/email-template-editor-reactjs). It stores a tree of template parts and a library of reusable elements, and renders the tree into one HTML email. Read [`README.md`](README.md) for configuration, the endpoint table and Docker.
+REST API for the [email template editor](https://github.com/LLazyEmail/email-template-editor-reactjs). It stores email templates (each with its own tree of template parts and its own library of reusable elements), renders a template into one HTML email and keeps a log of sent emails (logged only; nothing is delivered yet). Read [`README.md`](README.md) for configuration, the endpoint table and Docker.
 
 **Stack:** Node 24 (`.nvmrc`), TypeScript 6 (strict, ESM, `NodeNext`), Express 5, zod 4, pino, Vitest + Supertest, ESLint 10 + typescript-eslint, Prettier.
 
@@ -33,6 +33,14 @@ request → helmet → cors → request-id → pino-http → json → static
 - `src/routes.ts` is the composition root: it wires store → services → controllers → routers and serves `/health` and `/openapi.json`.
 - `src/openapi.ts` builds the OpenAPI 3.1 document from the same zod schemas the routers use.
 - `src/config/env.ts` validates environment variables with zod; invalid config stops the server at startup.
+
+## Data and modules
+
+- `db.json` is `{ templates: Template[], sentEmails: SentEmail[] }` (types in `src/storage/db.types.ts`). A `Template` is `{ id, name, tree, elements, createdAt, updatedAt }`. `normalize()` in `src/storage/json-file-store.ts` migrates the v2 `recipeTemplate: { tree, options }` into one "Default template" on load.
+- Modules: `templates` (CRUD), `tree`, `elements`, `generate` and `sent-emails`.
+- Template-scoped routers (`tree`, `elements`, `generate`, the `send` router of `sent-emails`) are mounted under `/templates/:templateId/...` in `src/routes.ts`. They use `Router({ mergeParams: true })` and validate `templateId` with `templateParamsSchema` (extend it for routes with more params, e.g. `nodeParamsSchema`).
+- Services look the template up with `findTemplate(data, templateId)` from `src/modules/templates/templates.helpers.ts` (404 NOT_FOUND if unknown) and call `touch(template)` after every change to its name, tree or elements. Node and element keys are unique within a template.
+- `generate` writes `<PUBLIC_DIR>/generated/<templateId>.html`; deleting a template deletes it. Sent-email entries keep a snapshot of the HTML and the template name and survive template deletion.
 
 ## API contract
 

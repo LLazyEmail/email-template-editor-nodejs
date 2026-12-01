@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createEmptyDb, type DbData } from "./db.types.js";
+import {
+  createEmptyDb,
+  type DbData,
+  type Element,
+  type SentEmail,
+  type Template,
+  type TreeNode,
+} from "./db.types.js";
 import type { TemplateStore } from "./template-store.js";
 
 export class StorageError extends Error {
   override name = "StorageError";
 }
 
-/** Stores everything in a single JSON file (same format as the previous lowdb db.json). */
+/** Stores everything in a single JSON file; older formats are migrated on load (see normalize). */
 export class JsonFileStore implements TemplateStore {
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -69,21 +76,56 @@ export class JsonFileStore implements TemplateStore {
   }
 }
 
-/** Fills in missing collections so older/partial files still load. */
+/** Name of the template that the single pre-v3 template (`recipeTemplate`) becomes. */
+export const MIGRATED_TEMPLATE_NAME = "Default template";
+
+type Json = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const arrayOr = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+/**
+ * Brings older or partial files to the current shape:
+ * - the pre-v3 `recipeTemplate: { tree, options }` becomes one template named "Default template"
+ *   (its `options` become the template's `elements`) and the old key is dropped;
+ * - missing collections are filled in; unknown top-level keys are kept.
+ */
 function normalize(parsed: unknown): DbData {
-  const empty = createEmptyDb();
-  if (typeof parsed !== "object" || parsed === null) return empty;
+  if (!isObject(parsed)) return createEmptyDb();
 
-  const rt = (parsed as { recipeTemplate?: unknown }).recipeTemplate;
-  if (typeof rt !== "object" || rt === null || Array.isArray(rt)) return { ...parsed, ...empty };
+  const { recipeTemplate, ...rest } = parsed;
+  let templates: unknown = rest.templates;
+  let legacy: Json = {};
 
-  const { tree, options } = rt as Partial<DbData["recipeTemplate"]>;
+  if (!Array.isArray(templates) && isObject(recipeTemplate)) {
+    const now = new Date().toISOString();
+    templates = [
+      {
+        id: randomUUID(),
+        name: MIGRATED_TEMPLATE_NAME,
+        tree: recipeTemplate.tree,
+        elements: recipeTemplate.options,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+  } else if (recipeTemplate !== undefined) {
+    // Not migrated (templates already exist): keep it rather than lose data silently.
+    legacy = { recipeTemplate };
+  }
+
   return {
-    ...(parsed as object),
-    recipeTemplate: {
-      ...rt,
-      tree: Array.isArray(tree) ? tree : [],
-      options: Array.isArray(options) ? options : [],
-    },
+    ...rest,
+    ...legacy,
+    templates: arrayOr<unknown>(templates)
+      .filter(isObject)
+      .map((template) => ({
+        ...(template as unknown as Template),
+        tree: arrayOr<TreeNode>(template.tree),
+        elements: arrayOr<Element>(template.elements),
+      })),
+    sentEmails: arrayOr<SentEmail>(rest.sentEmails),
   };
 }

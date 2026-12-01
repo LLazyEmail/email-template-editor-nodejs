@@ -4,6 +4,17 @@ import {
   updateElementBodySchema,
 } from "./modules/elements/elements.schemas.js";
 import {
+  sendEmailBodySchema,
+  sentEmailSchema,
+  sentEmailSummarySchema,
+} from "./modules/sent-emails/sent-emails.schemas.js";
+import {
+  TEMPLATE_ID_PATTERN,
+  createTemplateBodySchema,
+  templateSummarySchema,
+  updateTemplateBodySchema,
+} from "./modules/templates/templates.schemas.js";
+import {
   addNodeBodySchema,
   saveTreeBodySchema,
   treeNodeSchema,
@@ -35,6 +46,9 @@ const healthSchema = z.object({ status: z.literal("ok") });
 
 /** Named schemas; each becomes #/components/schemas/<name>. */
 const components = {
+  TemplateSummary: templateSummarySchema,
+  CreateTemplateBody: createTemplateBodySchema,
+  UpdateTemplateBody: updateTemplateBodySchema,
   TreeNode: treeNodeSchema,
   Element: elementSchema,
   SaveTreeBody: saveTreeBodySchema,
@@ -43,6 +57,9 @@ const components = {
   CreateElementBody: createElementBodySchema,
   UpdateElementBody: updateElementBodySchema,
   GenerateResponse: generateResponseSchema,
+  SendEmailBody: sendEmailBodySchema,
+  SentEmailSummary: sentEmailSummarySchema,
+  SentEmail: sentEmailSchema,
   ErrorResponse: errorResponseSchema,
   Health: healthSchema,
 } satisfies Record<string, z.ZodType>;
@@ -54,7 +71,7 @@ const json = (schema: object) => ({ content: { "application/json": { schema } } 
 
 const ERROR_TEXT = {
   400: "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
-  404: "Not found (NOT_FOUND)",
+  404: "Not found (NOT_FOUND): the template, or the key or id in the path",
   409: "Key already exists (CONFLICT)",
   413: "Body too large (PAYLOAD_TOO_LARGE)",
   422: "Template tree is empty (TREE_EMPTY)",
@@ -71,13 +88,20 @@ const errors = (...statuses: (keyof typeof ERROR_TEXT)[]) =>
 const body = (name: SchemaName) => ({ required: true, ...json(ref(name)) });
 const noContent = { "204": { description: "Done" } };
 
-const keyParam = (what: string) => ({
-  name: "key",
+const pathParam = (name: string, description: string, schema: object) => ({
+  name,
   in: "path",
   required: true,
-  description: `${what} key, URL-encoded`,
-  schema: { type: "string", minLength: 1 },
+  description,
+  schema: { type: "string", ...schema },
 });
+
+const keyParam = (what: string) => pathParam("key", `${what} key, URL-encoded`, { minLength: 1 });
+const idParam = (what: string) => pathParam("id", `${what} id`, { minLength: 1 });
+const templateIdParam = pathParam("templateId", "Template id", {
+  pattern: TEMPLATE_ID_PATTERN.source,
+});
+const arrayOf = (name: SchemaName) => ({ type: "array", items: ref(name) });
 
 function componentSchemas(): Record<string, unknown> {
   const registry = z.registry<{ id: string }>();
@@ -105,9 +129,9 @@ export function buildOpenApiDocument() {
     openapi: "3.1.0",
     info: {
       title: "Email template editor API",
-      version: "2.0.0",
+      version: "3.0.0",
       description:
-        "Stores the template tree and the library of reusable elements, and renders the tree into one HTML email. Errors always have the ErrorResponse shape.",
+        "Stores email templates (each with its own tree and library of reusable elements), renders a tree into one HTML email and keeps a log of sent emails. Errors always have the ErrorResponse shape.",
     },
     servers: [{ url: "http://localhost:9000", description: "Local development" }],
     paths: {
@@ -123,23 +147,58 @@ export function buildOpenApiDocument() {
           responses: { "200": { description: "OpenAPI 3.1 document" } },
         },
       },
-      "/tree": {
+      "/templates": {
         get: {
-          summary: "Get the whole template tree",
+          summary: "List templates, most recently changed first",
           responses: {
-            "200": {
-              description: "Root nodes",
-              ...json({ type: "array", items: ref("TreeNode") }),
-            },
+            "200": { description: "Template summaries", ...json(arrayOf("TemplateSummary")) },
+          },
+        },
+        post: {
+          summary: "Create an empty template",
+          requestBody: body("CreateTemplateBody"),
+          responses: {
+            "201": { description: "The new template", ...json(ref("TemplateSummary")) },
+            ...errors(400, 413),
+          },
+        },
+      },
+      "/templates/{templateId}": {
+        parameters: [templateIdParam],
+        get: {
+          summary: "Get a template's name and timestamps",
+          responses: {
+            "200": { description: "Template summary", ...json(ref("TemplateSummary")) },
+            ...errors(400, 404),
+          },
+        },
+        patch: {
+          summary: "Rename a template",
+          requestBody: body("UpdateTemplateBody"),
+          responses: { ...noContent, ...errors(400, 404) },
+        },
+        delete: {
+          summary: "Delete a template and its generated file (sent-email log entries are kept)",
+          responses: { ...noContent, ...errors(400, 404) },
+        },
+      },
+      "/templates/{templateId}/tree": {
+        parameters: [templateIdParam],
+        get: {
+          summary: "Get the template's whole tree",
+          responses: {
+            "200": { description: "Root nodes", ...json(arrayOf("TreeNode")) },
+            ...errors(400, 404),
           },
         },
         put: {
-          summary: "Replace the whole template tree",
+          summary: "Replace the template's whole tree",
           requestBody: body("SaveTreeBody"),
-          responses: { ...noContent, ...errors(400, 409, 413) },
+          responses: { ...noContent, ...errors(400, 404, 409, 413) },
         },
       },
-      "/tree/nodes": {
+      "/templates/{templateId}/tree/nodes": {
+        parameters: [templateIdParam],
         post: {
           summary: "Add a node under a parent",
           requestBody: body("AddNodeBody"),
@@ -149,8 +208,8 @@ export function buildOpenApiDocument() {
           },
         },
       },
-      "/tree/nodes/{key}": {
-        parameters: [keyParam("Tree node")],
+      "/templates/{templateId}/tree/nodes/{key}": {
+        parameters: [templateIdParam, keyParam("Tree node")],
         patch: {
           summary: "Change a node's title and/or value",
           requestBody: body("UpdateNodeBody"),
@@ -158,17 +217,16 @@ export function buildOpenApiDocument() {
         },
         delete: {
           summary: "Delete a node and its children",
-          responses: { ...noContent, ...errors(404) },
+          responses: { ...noContent, ...errors(400, 404) },
         },
       },
-      "/elements": {
+      "/templates/{templateId}/elements": {
+        parameters: [templateIdParam],
         get: {
-          summary: "List library elements",
+          summary: "List the template's library elements",
           responses: {
-            "200": {
-              description: "All elements",
-              ...json({ type: "array", items: ref("Element") }),
-            },
+            "200": { description: "All elements", ...json(arrayOf("Element")) },
+            ...errors(400, 404),
           },
         },
         post: {
@@ -176,12 +234,12 @@ export function buildOpenApiDocument() {
           requestBody: body("CreateElementBody"),
           responses: {
             "201": { description: "The added element", ...json(ref("Element")) },
-            ...errors(400, 409, 413),
+            ...errors(400, 404, 409, 413),
           },
         },
       },
-      "/elements/{key}": {
-        parameters: [keyParam("Element")],
+      "/templates/{templateId}/elements/{key}": {
+        parameters: [templateIdParam, keyParam("Element")],
         patch: {
           summary: "Change an element's title and/or value",
           requestBody: body("UpdateElementBody"),
@@ -189,15 +247,48 @@ export function buildOpenApiDocument() {
         },
         delete: {
           summary: "Delete an element",
-          responses: { ...noContent, ...errors(404) },
+          responses: { ...noContent, ...errors(400, 404) },
         },
       },
-      "/generate": {
+      "/templates/{templateId}/generate": {
+        parameters: [templateIdParam],
         post: {
-          summary: "Render the tree into an HTML file and return its URL",
+          summary: "Render the tree into <templateId>.html and return its URL",
           responses: {
             "200": { description: "Link to the generated file", ...json(ref("GenerateResponse")) },
-            ...errors(422),
+            ...errors(400, 404, 422),
+          },
+        },
+      },
+      "/templates/{templateId}/send": {
+        parameters: [templateIdParam],
+        post: {
+          summary: "Render the template and log it as sent (no email is delivered yet)",
+          requestBody: body("SendEmailBody"),
+          responses: {
+            "201": { description: "The log entry", ...json(ref("SentEmailSummary")) },
+            ...errors(400, 404, 413, 422),
+          },
+        },
+      },
+      "/sent-emails": {
+        get: {
+          summary: "List logged sends, newest first",
+          responses: {
+            "200": {
+              description: "Log entries without HTML",
+              ...json(arrayOf("SentEmailSummary")),
+            },
+          },
+        },
+      },
+      "/sent-emails/{id}": {
+        parameters: [idParam("Sent email")],
+        get: {
+          summary: "Get a logged send with its HTML snapshot",
+          responses: {
+            "200": { description: "The log entry", ...json(ref("SentEmail")) },
+            ...errors(400, 404),
           },
         },
       },

@@ -11,10 +11,11 @@ Follow the layers in order. Look at `src/modules/elements/` as the reference mod
 2. **Service** — `<m>.service.ts`: the business rule. Read and write through `TemplateStore` (`store.read()` / `store.update()`). Throw `NotFoundError`, `ConflictError` or `AppError(status, "CODE", message)`; never touch `req`/`res`.
 3. **Controller** — `<m>.controller.ts`: arrow-function methods that read the validated `req`, call the service and set the status (`201` + body for create, `204` for update/delete).
 4. **Router** — `<m>.router.ts`: `validate({ body, params })` before the controller method.
-5. **Wire it** — new module: construct it in `src/routes.ts`.
-6. **Contract** — add the operation to `buildOpenApiDocument()` in `src/openapi.ts` (register new named schemas in `components`), then `npm run openapi` to regenerate `openapi.json`.
+   - Template-scoped route (under `/templates/:templateId`): `Router({ mergeParams: true })`, validate `templateParamsSchema` (or a schema that extends it) on every route, and in the service get the template with `findTemplate(data, templateId)` and call `touch(template)` after changing it.
+5. **Wire it** — new module: construct it in `src/routes.ts` (template-scoped routers mount at `/templates/:templateId/<m>`).
+6. **Contract** — add the operation to `buildOpenApiDocument()` in `src/openapi.ts` (register new named schemas in `components`; path params via `templateIdParam`, `keyParam()` or `idParam()`), then `npm run openapi` to regenerate `openapi.json`. A new path placeholder also needs a substitute value in `test/openapi.test.ts`.
 7. **Tests**
-   - HTTP: `test/app.test.ts` with Supertest — success status and body, 400 for invalid input, 404/409 where they apply, and that `db.json` changed as expected.
+   - HTTP: `test/app.test.ts` with Supertest — success status and body, 400 for invalid input, 404/409 where they apply (template-scoped routes: add them to the "unknown template" table), and that `db.json` changed as expected. The seed is one template `t1` (`T1 = "/templates/t1"`).
    - Pure logic (helpers): `*.test.ts` next to the code.
    - `test/openapi.test.ts` fails until `openapi.json` is regenerated, catches documented routes that do not exist, and catches routes missing from `buildOpenApiDocument()`.
 8. **Docs** — the endpoint table in `README.md`.

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { TreeNode } from "../../storage/db.types.js";
+import { templateParamsSchema } from "../templates/templates.schemas.js";
 
 export const nodeKeySchema = z.string().trim().min(1, "key must not be empty");
 
@@ -31,8 +32,9 @@ export const updateNodeBodySchema = z
     message: "At least one of title or value is required",
   });
 
-export const nodeParamsSchema = z.object({ key: nodeKeySchema });
+export const nodeParamsSchema = templateParamsSchema.extend({ key: nodeKeySchema });
 
 export type SaveTreeBody = z.infer<typeof saveTreeBodySchema>;
 export type AddNodeBody = z.infer<typeof addNodeBodySchema>;
 export type UpdateNodeBody = z.infer<typeof updateNodeBodySchema>;
+export type NodeParams = z.infer<typeof nodeParamsSchema>;

@@ -97,7 +97,10 @@ describe("OpenAPI contract", () => {
 
     for (const [route, item] of Object.entries(paths)) {
       for (const method of METHODS.filter((m) => m in item)) {
-        const url = route.replace("{key}", "missing-key");
+        const url = route
+          .replace("{templateId}", "missing-template")
+          .replace("{key}", "missing-key")
+          .replace("{id}", "missing-id");
         const res = await request(app)[method](url).send({});
         const routeMissing =
           res.status === 404 &&
@@ -120,7 +123,7 @@ describe("OpenAPI contract", () => {
     );
 
     // Sanity check: an empty or wrong list means Express internals changed, not that all is well.
-    expect(routes).toContain("PATCH /tree/nodes/{key}");
+    expect(routes).toContain("PATCH /templates/{templateId}/tree/nodes/{key}");
     expect(routes.filter((route) => !documented.includes(route))).toEqual([]);
   });
 });
