@@ -8,7 +8,7 @@ body:
       label: Request
       description: Method, path and body (a curl command is ideal).
       placeholder: |
-        curl -X PATCH localhost:9000/tree/nodes/abc -H 'content-type: application/json' -d '{"title":"x"}'
+        curl -X PATCH localhost:9000/templates/<templateId>/tree/nodes/abc -H 'content-type: application/json' -d '{"title":"x"}'
     validations:
       required: true
   - type: textarea
