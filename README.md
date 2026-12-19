@@ -200,3 +200,7 @@ Development with hot reload:
 docker compose up -d
 docker compose logs -f
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the pull request workflow. This project is licensed under the [ISC License](LICENSE).
