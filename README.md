@@ -15,6 +15,8 @@ npm run db:import-json -- ./db.json    # optional: load the sample template
 npm run dev                            # http://localhost:9000, hot reload, pretty logs
 ```
 
+Instead of `export`, you can put `DATABASE_URL` (and the other variables below) in a `.env` file: `npm run dev`, `npm start`, `npm run db:import-json` and drizzle-kit read it when it exists. Running the API inside a dev container with Postgres on the host? Use `host.containers.internal` (Podman) or `host.docker.internal` (Docker) instead of `localhost`.
+
 The server applies pending migrations on startup. Tests do not need Postgres: they run on [PGlite](https://pglite.dev) (Postgres compiled to WebAssembly, in-process).
 
 | Script                             | What it does                                                                    |
