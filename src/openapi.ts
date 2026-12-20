@@ -30,7 +30,9 @@ import {
 const elementSchema = z.object({ key: z.string(), title: z.string(), value: z.string() });
 
 const generateResponseSchema = z.object({
-  url: z.string().describe("Absolute URL of the generated HTML file"),
+  url: z
+    .string()
+    .describe("Absolute URL of the template's HTML (GET /generated/{templateId}.html)"),
 });
 
 const errorResponseSchema = z.object({
@@ -178,7 +180,7 @@ export function buildOpenApiDocument() {
           responses: { ...noContent, ...errors(400, 404) },
         },
         delete: {
-          summary: "Delete a template and its generated file (sent-email log entries are kept)",
+          summary: "Delete a template (sent-email log entries are kept)",
           responses: { ...noContent, ...errors(400, 404) },
         },
       },
@@ -253,9 +255,22 @@ export function buildOpenApiDocument() {
       "/templates/{templateId}/generate": {
         parameters: [templateIdParam],
         post: {
-          summary: "Render the tree into <templateId>.html and return its URL",
+          summary: "Check that the tree renders and return the URL of its HTML",
           responses: {
-            "200": { description: "Link to the generated file", ...json(ref("GenerateResponse")) },
+            "200": { description: "Link to the HTML", ...json(ref("GenerateResponse")) },
+            ...errors(400, 404, 422),
+          },
+        },
+      },
+      "/generated/{templateId}.html": {
+        parameters: [templateIdParam],
+        get: {
+          summary: "The template rendered to HTML (its current tree, rendered on every request)",
+          responses: {
+            "200": {
+              description: "The email as an HTML document",
+              content: { "text/html": { schema: { type: "string" } } },
+            },
             ...errors(400, 404, 422),
           },
         },

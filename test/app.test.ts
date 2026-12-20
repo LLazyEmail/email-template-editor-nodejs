@@ -1,42 +1,40 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Express } from "express";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createLogger } from "../src/common/logger.js";
 import { loadConfig } from "../src/config/env.js";
-import type { DbData, Template, TreeNode } from "../src/storage/db.types.js";
-import { JsonFileStore } from "../src/storage/json-file-store.js";
-import type { TemplateStore } from "../src/storage/template-store.js";
+import type { Template, TreeNode } from "../src/storage/db.types.js";
+import { PgSentEmailRepository, PgTemplateRepository } from "../src/storage/pg-repositories.js";
+import type { TemplateRepository } from "../src/storage/repositories.js";
+import { createTestDb, type TestDb } from "./helpers/db.js";
 
 const fixturesDir = path.join(import.meta.dirname, "fixtures");
 const SEED_TIME = "2026-01-01T00:00:00.000Z";
 const T1 = "/templates/t1";
 
-let dir: string;
-let dbFile: string;
-let publicDir: string;
+let testDb: TestDb;
+let templates: PgTemplateRepository;
+let sentEmails: PgSentEmailRepository;
 let app: Express;
 
-function buildApp(store?: TemplateStore, env: Record<string, string> = {}): Express {
+function buildApp(templateRepo?: TemplateRepository, env: Record<string, string> = {}): Express {
   const config = loadConfig({
     NODE_ENV: "test",
     LOG_LEVEL: "silent",
-    DB_FILE: dbFile,
-    PUBLIC_DIR: publicDir,
+    // Not connected: the tests pass repositories over PGlite.
+    DATABASE_URL: "postgres://unused",
+    PUBLIC_DIR: path.join(import.meta.dirname, "..", "public"),
     ...env,
   });
   return createApp({
     config,
-    store: store ?? new JsonFileStore(dbFile),
+    templates: templateRepo ?? templates,
+    sentEmails,
     logger: createLogger(config),
   });
-}
-
-async function readDb(): Promise<DbData> {
-  return JSON.parse(await readFile(dbFile, "utf8")) as DbData;
 }
 
 type Summary = { id: string; name: string; createdAt: string; updatedAt: string };
@@ -48,41 +46,45 @@ async function createTemplate(name: string): Promise<Summary> {
 
 /** Puts t1's updatedAt back to the seed value, to see whether the next call bumps it. */
 async function resetUpdatedAt(): Promise<void> {
-  const db = await readDb();
-  db.templates[0]!.updatedAt = SEED_TIME;
-  await writeFile(dbFile, JSON.stringify(db));
+  await templates.update("t1", (template) => {
+    template.updatedAt = SEED_TIME;
+  });
 }
 
-async function readTemplate(id = "t1"): Promise<Template> {
-  const template = (await readDb()).templates.find((item) => item.id === id);
-  if (!template) throw new Error(`Template ${id} is not in db.json`);
-  return template;
+function readTemplate(id = "t1"): Promise<Template> {
+  return templates.get(id);
 }
+
+/** Everything in the database, to check that a failed request changed nothing. */
+async function snapshot() {
+  return { templates: await templates.list(), sentEmails: await sentEmails.list() };
+}
+
+const readExpectedHtml = () =>
+  readFile(path.join(fixturesDir, "treeDataExample.expected.html"), "utf8");
+
+beforeAll(async () => {
+  testDb = await createTestDb();
+  templates = new PgTemplateRepository(testDb.db);
+  sentEmails = new PgSentEmailRepository(testDb.db);
+});
 
 beforeEach(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), "api-test-"));
-  dbFile = path.join(dir, "db.json");
-  publicDir = path.join(dir, "public");
+  await testDb.reset();
   const tree = JSON.parse(await readFile(path.join(fixturesDir, "treeDataExample.json"), "utf8"));
-  const db: DbData = {
-    templates: [
-      {
-        id: "t1",
-        name: "Weekly menu",
-        tree,
-        elements: [{ key: "el-1", title: "{{block}}", value: "<div>block</div>" }],
-        createdAt: SEED_TIME,
-        updatedAt: SEED_TIME,
-      },
-    ],
-    sentEmails: [],
-  };
-  await writeFile(dbFile, JSON.stringify(db));
+  await templates.create({
+    id: "t1",
+    name: "Weekly menu",
+    tree,
+    elements: [{ key: "el-1", title: "{{block}}", value: "<div>block</div>" }],
+    createdAt: SEED_TIME,
+    updatedAt: SEED_TIME,
+  });
   app = buildApp();
 });
 
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+afterAll(async () => {
+  await testDb.close();
 });
 
 describe("GET /health", () => {
@@ -246,22 +248,17 @@ describe("elements (/templates/:templateId/elements)", () => {
 });
 
 describe("POST /templates/:templateId/generate", () => {
-  it("writes <templateId>.html and returns a URL that serves it", async () => {
+  it("returns the URL /generated/<templateId>.html, which serves the rendered template", async () => {
     const res = await request(app).post(`${T1}/generate`).expect(200);
     const url = new URL(res.body.url);
     expect(url.pathname).toBe("/generated/t1.html");
 
-    const expected = await readFile(
-      path.join(fixturesDir, "treeDataExample.expected.html"),
-      "utf8",
-    );
-    expect(await readFile(path.join(publicDir, "generated/t1.html"), "utf8")).toBe(expected);
-
     const page = await request(app).get(url.pathname).expect(200);
-    expect(page.text).toBe(expected);
+    expect(page.headers["content-type"]).toBe("text/html; charset=utf-8");
+    expect(page.text).toBe(await readExpectedHtml());
   });
 
-  it("writes a separate file for each template", async () => {
+  it("serves each template at its own URL", async () => {
     const other = await createTemplate("Other");
     const treeData = [{ key: "1", title: "root", value: "<p>other</p>" }];
     await request(app).put(`/templates/${other.id}/tree`).send({ treeData }).expect(204);
@@ -271,15 +268,39 @@ describe("POST /templates/:templateId/generate", () => {
 
     expect(new URL(second.body.url).pathname).toBe(`/generated/${other.id}.html`);
     expect(second.body.url).not.toBe(first.body.url);
-    expect(await readFile(path.join(publicDir, `generated/${other.id}.html`), "utf8")).toBe(
-      "<p>other</p>",
-    );
+    await request(app).get(new URL(second.body.url).pathname).expect(200, "<p>other</p>");
   });
 
   it("returns 422 when the tree is empty", async () => {
     await request(app).put(`${T1}/tree`).send({ treeData: [] }).expect(204);
     const res = await request(app).post(`${T1}/generate`).expect(422);
     expect(res.body.error.code).toBe("TREE_EMPTY");
+  });
+});
+
+describe("GET /generated/:templateId.html", () => {
+  it("renders the template's current tree, not a snapshot from generate", async () => {
+    await request(app).post(`${T1}/generate`).expect(200);
+    const treeData = [{ key: "1", title: "root", value: "<p>changed</p>" }];
+    await request(app).put(`${T1}/tree`).send({ treeData }).expect(204);
+
+    await request(app).get("/generated/t1.html").expect(200, "<p>changed</p>");
+  });
+
+  it("returns 422 when the tree is empty", async () => {
+    await request(app).put(`${T1}/tree`).send({ treeData: [] }).expect(204);
+    const res = await request(app).get("/generated/t1.html").expect(422);
+    expect(res.body.error.code).toBe("TREE_EMPTY");
+  });
+
+  it("rejects a malformed template id with 400", async () => {
+    const res = await request(app).get("/generated/bad%20id.html").expect(400);
+    expect(res.body.error.details[0]).toMatchObject({ location: "params", path: "templateId" });
+  });
+
+  it("still serves the static examples from the public directory", async () => {
+    const res = await request(app).get("/nmtgTemplate.html").expect(200);
+    expect(res.headers["content-type"]).toContain("text/html");
   });
 });
 
@@ -292,13 +313,10 @@ describe("templates", () => {
   });
 
   it("GET /templates lists the most recently changed template first", async () => {
-    const db = await readDb();
+    const t1 = await readTemplate();
     const at = (day: string) => `2026-01-${day}T00:00:00.000Z`;
-    db.templates.push(
-      { ...db.templates[0]!, id: "t2", createdAt: at("02"), updatedAt: at("05") },
-      { ...db.templates[0]!, id: "t3", createdAt: at("03"), updatedAt: at("03") },
-    );
-    await writeFile(dbFile, JSON.stringify(db));
+    await templates.create({ ...t1, id: "t2", createdAt: at("02"), updatedAt: at("05") });
+    await templates.create({ ...t1, id: "t3", createdAt: at("03"), updatedAt: at("03") });
     const ids = async () =>
       ((await request(app).get("/templates").expect(200)).body as Summary[]).map((t) => t.id);
 
@@ -346,15 +364,14 @@ describe("templates", () => {
     await request(app).patch("/templates/t1").send({ name: "" }).expect(400);
   });
 
-  it("DELETE /templates/:templateId removes the template and its generated file", async () => {
+  it("DELETE /templates/:templateId removes the template and its generated page", async () => {
     await request(app).post(`${T1}/generate`).expect(200);
-    const file = path.join(publicDir, "generated/t1.html");
-    await expect(stat(file)).resolves.toBeDefined();
+    await request(app).get("/generated/t1.html").expect(200);
 
     await request(app).delete("/templates/t1").expect(204);
 
-    expect((await readDb()).templates).toEqual([]);
-    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await templates.list()).toEqual([]);
+    await request(app).get("/generated/t1.html").expect(404);
     await request(app).get("/templates/t1").expect(404);
   });
 
@@ -384,14 +401,15 @@ describe("templates", () => {
     ["delete", "/templates/nope/elements/el-1"],
     ["post", "/templates/nope/generate"],
     ["post", "/templates/nope/send", { to: ["a@example.com"], subject: "Hi" }],
+    ["get", "/generated/nope.html"],
   ] as const)("%s %s returns 404 for an unknown template", async (method, url, body?: object) => {
-    const before = await readFile(dbFile, "utf8");
+    const before = await snapshot();
     const res = await request(app)[method](url).send(body).expect(404);
     expect(res.body.error).toMatchObject({
       code: "NOT_FOUND",
       message: 'Template "nope" not found',
     });
-    expect(await readFile(dbFile, "utf8")).toBe(before);
+    expect(await snapshot()).toEqual(before);
   });
 
   it("bumps updatedAt on every tree and element change", async () => {
@@ -471,11 +489,11 @@ describe("sent emails", () => {
       createdAt: expect.any(String),
     });
 
-    const expected = await readFile(
-      path.join(fixturesDir, "treeDataExample.expected.html"),
-      "utf8",
-    );
-    expect((await readDb()).sentEmails).toEqual([{ ...res.body, html: expected }]);
+    expect(await sentEmails.list()).toEqual([res.body]);
+    expect(await sentEmails.get(res.body.id)).toEqual({
+      ...res.body,
+      html: await readExpectedHtml(),
+    });
     // Sending does not change the template.
     expect((await readTemplate()).updatedAt).toBe(SEED_TIME);
   });
@@ -484,7 +502,7 @@ describe("sent emails", () => {
     await request(app).put(`${T1}/tree`).send({ treeData: [] }).expect(204);
     const res = await send("t1", { to: ["a@example.com"], subject: "Hi" }).expect(422);
     expect(res.body.error.code).toBe("TREE_EMPTY");
-    expect((await readDb()).sentEmails).toEqual([]);
+    expect(await sentEmails.list()).toEqual([]);
   });
 
   it.each([
@@ -500,7 +518,7 @@ describe("sent emails", () => {
     const res = await send("t1", body).expect(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
     expect(res.body.error.details.map((d: { path: string }) => d.path)).toContain(field);
-    expect((await readDb()).sentEmails).toEqual([]);
+    expect(await sentEmails.list()).toEqual([]);
   });
 
   it("GET /sent-emails lists summaries without html, newest first", async () => {
@@ -575,9 +593,13 @@ describe("cross-cutting behaviour", () => {
   });
 
   it("returns 500 without leaking internals for unexpected errors", async () => {
-    const broken: TemplateStore = {
-      read: () => Promise.reject(new Error("disk on fire")),
-      update: () => Promise.reject(new Error("disk on fire")),
+    const fail = () => Promise.reject(new Error("disk on fire"));
+    const broken: TemplateRepository = {
+      list: fail,
+      get: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
     };
     const res = await request(buildApp(broken, { NODE_ENV: "production" }))
       .get(`${T1}/tree`)

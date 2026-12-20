@@ -1,21 +1,20 @@
 import { ConflictError, NotFoundError } from "../../common/errors.js";
 import type { TreeNode } from "../../storage/db.types.js";
-import type { TemplateStore } from "../../storage/template-store.js";
-import { findTemplate, touch } from "../templates/templates.helpers.js";
+import type { TemplateRepository } from "../../storage/repositories.js";
+import { touch } from "../templates/templates.helpers.js";
 import { addNode, collectKeys, deleteNode, updateNode } from "./tree.helpers.js";
 import type { UpdateNodeBody } from "./tree.schemas.js";
 
 /** The tree of one template. Node keys are unique within a template. */
 export class TreeService {
-  constructor(private readonly store: TemplateStore) {}
+  constructor(private readonly templates: TemplateRepository) {}
 
   async getTree(templateId: string): Promise<TreeNode[]> {
-    return findTemplate(await this.store.read(), templateId).tree;
+    return (await this.templates.get(templateId)).tree;
   }
 
   async replaceTree(templateId: string, tree: TreeNode[]): Promise<void> {
-    await this.store.update((data) => {
-      const template = findTemplate(data, templateId);
+    await this.templates.update(templateId, (template) => {
       assertUniqueKeys(tree);
       template.tree = tree;
       touch(template);
@@ -23,8 +22,7 @@ export class TreeService {
   }
 
   async addNode(templateId: string, parentKey: string, item: TreeNode): Promise<TreeNode> {
-    await this.store.update((data) => {
-      const template = findTemplate(data, templateId);
+    await this.templates.update(templateId, (template) => {
       const existing = new Set(collectKeys(template.tree));
       const clash = collectKeys([item]).find((key) => existing.has(key));
       if (clash !== undefined) {
@@ -40,8 +38,7 @@ export class TreeService {
   }
 
   async updateNode(templateId: string, key: string, patch: UpdateNodeBody): Promise<void> {
-    await this.store.update((data) => {
-      const template = findTemplate(data, templateId);
+    await this.templates.update(templateId, (template) => {
       if (!updateNode(template.tree, key, patch)) {
         throw new NotFoundError(`Tree node "${key}" not found`);
       }
@@ -50,8 +47,7 @@ export class TreeService {
   }
 
   async deleteNode(templateId: string, key: string): Promise<void> {
-    await this.store.update((data) => {
-      const template = findTemplate(data, templateId);
+    await this.templates.update(templateId, (template) => {
       if (!deleteNode(template.tree, key)) {
         throw new NotFoundError(`Tree node "${key}" not found`);
       }

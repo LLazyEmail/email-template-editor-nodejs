@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Router, type Express } from "express";
 import request from "supertest";
@@ -8,27 +7,30 @@ import { createApp } from "../src/app.js";
 import { createLogger } from "../src/common/logger.js";
 import { loadConfig } from "../src/config/env.js";
 import { buildOpenApiDocument } from "../src/openapi.js";
-import { createEmptyDb } from "../src/storage/db.types.js";
-import { JsonFileStore } from "../src/storage/json-file-store.js";
+import { PgSentEmailRepository, PgTemplateRepository } from "../src/storage/pg-repositories.js";
+import { createTestDb, type TestDb } from "./helpers/db.js";
 
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 
-let dir: string;
+let testDb: TestDb;
 let app: Express;
 let buildApp: () => Express;
 
 beforeAll(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), "openapi-test-"));
-  const dbFile = path.join(dir, "db.json");
-  await writeFile(dbFile, JSON.stringify(createEmptyDb()));
+  testDb = await createTestDb();
   const config = loadConfig({
     NODE_ENV: "test",
     LOG_LEVEL: "silent",
-    DB_FILE: dbFile,
-    PUBLIC_DIR: dir,
+    DATABASE_URL: "postgres://unused",
+    PUBLIC_DIR: path.join(import.meta.dirname, "..", "public"),
   });
   buildApp = () =>
-    createApp({ config, store: new JsonFileStore(dbFile), logger: createLogger(config) });
+    createApp({
+      config,
+      templates: new PgTemplateRepository(testDb.db),
+      sentEmails: new PgSentEmailRepository(testDb.db),
+      logger: createLogger(config),
+    });
   app = buildApp();
 });
 
@@ -74,7 +76,7 @@ function listRoutes(root: RouterLike, use: MockInstance): string[] {
 }
 
 afterAll(async () => {
-  await rm(dir, { recursive: true, force: true });
+  await testDb.close();
 });
 
 describe("OpenAPI contract", () => {

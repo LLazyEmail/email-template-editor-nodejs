@@ -1,5 +1,22 @@
-# Development: runs the API with hot reload against the local db.json
+# Development: Postgres plus the API with hot reload.
+# Data lives in the `pgdata` volume, so it survives restarts of both containers.
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: email_editor
+    ports:
+      - 5432:5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d email_editor"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
   api:
     image: node:24-alpine
     command: sh -c "npm ci && npm run dev"
@@ -7,13 +24,17 @@ services:
     environment:
       NODE_ENV: development
       PORT: 9000
-      DB_FILE: /app/db.json
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/email_editor
       PUBLIC_DIR: /app/public
     ports:
       - 9000:9000
     volumes:
       - ./:/app
       - node_modules:/app/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   node_modules:
+  pgdata:

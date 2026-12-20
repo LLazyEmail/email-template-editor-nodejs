@@ -191,7 +191,7 @@
         }
       },
       "delete": {
-        "summary": "Delete a template and its generated file (sent-email log entries are kept)",
+        "summary": "Delete a template (sent-email log entries are kept)",
         "responses": {
           "204": {
             "description": "Done"
@@ -719,14 +719,73 @@
         }
       ],
       "post": {
-        "summary": "Render the tree into <templateId>.html and return its URL",
+        "summary": "Check that the tree renders and return the URL of its HTML",
         "responses": {
           "200": {
-            "description": "Link to the generated file",
+            "description": "Link to the HTML",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GenerateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (VALIDATION_ERROR, INVALID_JSON)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (NOT_FOUND): the template, or the key or id in the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Template tree is empty (TREE_EMPTY)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/generated/{templateId}.html": {
+      "parameters": [
+        {
+          "name": "templateId",
+          "in": "path",
+          "required": true,
+          "description": "Template id",
+          "schema": {
+            "type": "string",
+            "pattern": "^[\\w-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "The template rendered to HTML (its current tree, rendered on every request)",
+        "responses": {
+          "200": {
+            "description": "The email as an HTML document",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1090,7 +1149,7 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "Absolute URL of the generated HTML file"
+            "description": "Absolute URL of the template's HTML (GET /generated/{templateId}.html)"
           }
         },
         "required": [

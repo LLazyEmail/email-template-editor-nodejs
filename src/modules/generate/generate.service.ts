@@ -1,22 +1,11 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, rename, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { AppError } from "../../common/errors.js";
 import type { TreeNode } from "../../storage/db.types.js";
-import type { TemplateStore } from "../../storage/template-store.js";
-import { findTemplate } from "../templates/templates.helpers.js";
+import type { TemplateRepository } from "../../storage/repositories.js";
 import { generateHtml } from "./generate-html.js";
 
-const GENERATED_DIR = "generated";
-
-/** URL path of a template's generated HTML file (served from the public directory). */
+/** URL path that serves a template's HTML (GET /generated/:templateId.html). */
 export function generatedPublicPath(templateId: string): string {
-  return `/${GENERATED_DIR}/${encodeURIComponent(templateId)}.html`;
-}
-
-/** File system path of a template's generated HTML file. `templateId` is validated by the router. */
-export function generatedFilePath(publicDir: string, templateId: string): string {
-  return path.join(publicDir, GENERATED_DIR, `${path.basename(templateId)}.html`);
+  return `/generated/${encodeURIComponent(templateId)}.html`;
 }
 
 /** Renders a template tree, or fails with 422 TREE_EMPTY when there is nothing to render. */
@@ -27,22 +16,21 @@ export function renderTree(tree: TreeNode[]): string {
   return generateHtml(tree);
 }
 
+/**
+ * Nothing is written to disk: the link from `generate` is served by `render`, which renders the
+ * template's current tree on every request. Snapshots exist only for sent emails.
+ */
 export class GenerateService {
-  constructor(
-    private readonly store: TemplateStore,
-    private readonly publicDir: string,
-  ) {}
+  constructor(private readonly templates: TemplateRepository) {}
 
-  /** Renders the template's tree to `<publicDir>/generated/<templateId>.html`; returns its public path. */
+  /** Checks that the template can be rendered and returns the path that serves its HTML. */
   async generate(templateId: string): Promise<{ publicPath: string }> {
-    const html = renderTree(findTemplate(await this.store.read(), templateId).tree);
-    const target = generatedFilePath(this.publicDir, templateId);
-    const tmp = `${target}.${randomUUID()}.tmp`;
-
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(tmp, html);
-    await rename(tmp, target);
-
+    await this.render(templateId);
     return { publicPath: generatedPublicPath(templateId) };
+  }
+
+  /** The template's HTML as of now. */
+  async render(templateId: string): Promise<string> {
+    return renderTree((await this.templates.get(templateId)).tree);
   }
 }

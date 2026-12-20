@@ -9,3 +9,10 @@ export function createGenerateRouter(controller: GenerateController): Router {
   router.post("/", validate({ params: templateParamsSchema }), controller.generate);
   return router;
 }
+
+/** Mounted at /generated: the link that `generate` returns. */
+export function createGeneratedRouter(controller: GenerateController): Router {
+  const router = Router();
+  router.get("/:templateId.html", validate({ params: templateParamsSchema }), controller.show);
+  return router;
+}
