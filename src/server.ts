@@ -65,8 +65,19 @@ async function main(): Promise<void> {
 
 main().catch((err: unknown) => {
   // Logger may not exist yet (e.g. invalid config), so fall back to stderr.
-  process.stderr.write(
-    `Failed to start server: ${err instanceof Error ? err.stack : String(err)}\n`,
-  );
+  process.stderr.write(`Failed to start server: ${describeError(err)}\n`);
   process.exit(1);
 });
+
+/**
+ * The error with every `cause` under it. Drizzle wraps database errors ("Failed query: …"), so
+ * the reason (connection refused, wrong password, missing database) is only in the cause.
+ */
+function describeError(err: unknown): string {
+  const lines: string[] = [];
+  for (let current = err, depth = 0; current !== undefined && depth < 5; depth++) {
+    lines.push(current instanceof Error ? (current.stack ?? current.message) : String(current));
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return lines.join("\nCaused by: ");
+}
