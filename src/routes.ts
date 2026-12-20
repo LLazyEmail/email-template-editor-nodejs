@@ -3,7 +3,7 @@ import { ElementsController } from "./modules/elements/elements.controller.js";
 import { createElementsRouter } from "./modules/elements/elements.router.js";
 import { ElementsService } from "./modules/elements/elements.service.js";
 import { GenerateController } from "./modules/generate/generate.controller.js";
-import { createGenerateRouter } from "./modules/generate/generate.router.js";
+import { createGenerateRouter, createGeneratedRouter } from "./modules/generate/generate.router.js";
 import { GenerateService } from "./modules/generate/generate.service.js";
 import { SentEmailsController } from "./modules/sent-emails/sent-emails.controller.js";
 import {
@@ -18,15 +18,15 @@ import { TreeController } from "./modules/tree/tree.controller.js";
 import { createTreeRouter } from "./modules/tree/tree.router.js";
 import { TreeService } from "./modules/tree/tree.service.js";
 import { buildOpenApiDocument } from "./openapi.js";
-import type { TemplateStore } from "./storage/template-store.js";
+import type { SentEmailRepository, TemplateRepository } from "./storage/repositories.js";
 
 export interface RouteDeps {
-  store: TemplateStore;
-  publicDir: string;
+  templates: TemplateRepository;
+  sentEmails: SentEmailRepository;
 }
 
-/** Composition root for the feature modules: wires store → services → controllers → routers. */
-export function createRoutes({ store, publicDir }: RouteDeps): Router {
+/** Composition root for the feature modules: wires repositories → services → controllers → routers. */
+export function createRoutes({ templates, sentEmails }: RouteDeps): Router {
   const router = Router();
 
   router.get("/health", (_req, res) => {
@@ -38,27 +38,26 @@ export function createRoutes({ store, publicDir }: RouteDeps): Router {
     res.json(openApiDocument);
   });
 
-  const sentEmails = new SentEmailsController(new SentEmailsService(store));
+  const sent = new SentEmailsController(new SentEmailsService(templates, sentEmails));
+  const generate = new GenerateController(new GenerateService(templates));
 
   router.use(
     "/templates",
-    createTemplatesRouter(new TemplatesController(new TemplatesService(store, publicDir))),
+    createTemplatesRouter(new TemplatesController(new TemplatesService(templates))),
   );
   // Template-scoped routers use mergeParams and validate :templateId themselves.
   router.use(
     "/templates/:templateId/tree",
-    createTreeRouter(new TreeController(new TreeService(store))),
+    createTreeRouter(new TreeController(new TreeService(templates))),
   );
   router.use(
     "/templates/:templateId/elements",
-    createElementsRouter(new ElementsController(new ElementsService(store))),
+    createElementsRouter(new ElementsController(new ElementsService(templates))),
   );
-  router.use(
-    "/templates/:templateId/generate",
-    createGenerateRouter(new GenerateController(new GenerateService(store, publicDir))),
-  );
-  router.use("/templates/:templateId/send", createSendRouter(sentEmails));
-  router.use("/sent-emails", createSentEmailsRouter(sentEmails));
+  router.use("/templates/:templateId/generate", createGenerateRouter(generate));
+  router.use("/templates/:templateId/send", createSendRouter(sent));
+  router.use("/sent-emails", createSentEmailsRouter(sent));
+  router.use("/generated", createGeneratedRouter(generate));
 
   return router;
 }

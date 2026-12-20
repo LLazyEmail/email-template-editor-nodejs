@@ -8,15 +8,16 @@ import { notFound } from "./common/middleware/not-found.js";
 import { REQUEST_ID_HEADER, requestId } from "./common/middleware/request-id.js";
 import type { AppConfig } from "./config/env.js";
 import { createRoutes } from "./routes.js";
-import type { TemplateStore } from "./storage/template-store.js";
+import type { SentEmailRepository, TemplateRepository } from "./storage/repositories.js";
 
 export interface AppDeps {
   config: AppConfig;
-  store: TemplateStore;
+  templates: TemplateRepository;
+  sentEmails: SentEmailRepository;
   logger: Logger;
 }
 
-export function createApp({ config, store, logger }: AppDeps): Express {
+export function createApp({ config, templates, sentEmails, logger }: AppDeps): Express {
   const app = express();
 
   app.disable("x-powered-by");
@@ -39,9 +40,10 @@ export function createApp({ config, store, logger }: AppDeps): Express {
     }),
   );
   app.use(express.json({ limit: config.bodyLimit }));
+  // Static examples only; nothing is written to this directory.
   app.use(express.static(config.publicDir));
 
-  app.use(createRoutes({ store, publicDir: config.publicDir }));
+  app.use(createRoutes({ templates, sentEmails }));
 
   app.use(notFound());
   app.use(errorHandler({ logger, exposeStack: config.nodeEnv === "development" }));

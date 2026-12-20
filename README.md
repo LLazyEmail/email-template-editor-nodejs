@@ -3,26 +3,33 @@
 REST API for the [LLazyEmail email template editor](https://github.com/LLazyEmail/email-template-editor-reactjs).
 It stores email templates (each one a tree of template parts plus its own library of reusable elements), renders a template into a single HTML email and keeps a log of sent emails.
 
-Stack: Node 24, TypeScript (strict), Express 5, zod, pino, Vitest + Supertest.
+Stack: Node 24, TypeScript (strict), Express 5, zod, pino, Postgres + Drizzle ORM, Vitest + Supertest (+ PGlite).
 
 ## Quick start
 
 ```bash
 npm install
-cp .env.example .env   # optional, defaults work out of the box
-npm run dev            # http://localhost:9000, hot reload, pretty logs
+docker compose up -d postgres          # Postgres 17 on localhost:5432
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/email_editor
+npm run db:import-json -- ./db.json    # optional: load the sample template
+npm run dev                            # http://localhost:9000, hot reload, pretty logs
 ```
 
-| Script              | What it does                               |
-| ------------------- | ------------------------------------------ |
-| `npm run dev`       | Run from sources with hot reload (`tsx`)   |
-| `npm run build`     | Compile to `dist/`                         |
-| `npm start`         | Run the compiled server (`dist/server.js`) |
-| `npm test`          | Unit + HTTP integration tests (Vitest)     |
-| `npm run typecheck` | `tsc --noEmit`                             |
-| `npm run lint`      | ESLint                                     |
-| `npm run format`    | Prettier (`format:check` is used in CI)    |
-| `npm run openapi`   | Regenerate `openapi.json` from the schemas |
+The server applies pending migrations on startup. Tests do not need Postgres: they run on [PGlite](https://pglite.dev) (Postgres compiled to WebAssembly, in-process).
+
+| Script                             | What it does                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `npm run dev`                      | Run from sources with hot reload (`tsx`)                                        |
+| `npm run build`                    | Compile to `dist/`                                                              |
+| `npm start`                        | Run the compiled server (`dist/server.js`)                                      |
+| `npm test`                         | Unit + HTTP integration tests (Vitest)                                          |
+| `npm run typecheck`                | `tsc --noEmit`                                                                  |
+| `npm run lint`                     | ESLint                                                                          |
+| `npm run format`                   | Prettier (`format:check` is used in CI)                                         |
+| `npm run openapi`                  | Regenerate `openapi.json` from the schemas                                      |
+| `npm run db:generate`              | Write a SQL migration to `drizzle/` after changing `src/storage/schema.ts`      |
+| `npm run db:migrate`               | Apply pending migrations to `DATABASE_URL` (the server also does it on startup) |
+| `npm run db:import-json -- <file>` | Import a `db.json` from the old file storage (safe to run again)                |
 
 ## Architecture
 
@@ -32,41 +39,54 @@ HTTP request
   → router        (src/modules/*/*.router.ts)      routes + zod validation
   → controller    (src/modules/*/*.controller.ts)  HTTP only: read req, write res
   → service       (src/modules/*/*.service.ts)     business rules, throws AppError
-  → store         (src/storage/template-store.ts)  persistence interface
-                   └ JsonFileStore                 db.json, atomic + serialized writes
+  → repositories  (src/storage/repositories.ts)    TemplateRepository, SentEmailRepository
+                   └ pg-repositories.ts            Postgres via Drizzle; one row per template
   → not-found → error-handler                      one JSON error format for everything
 ```
 
 ```
 src/
   server.ts            bootstrap, graceful shutdown (SIGTERM/SIGINT)
-  app.ts               createApp({ config, store, logger }): middleware chain
-  routes.ts            composition root: store → services → controllers → routers
+  app.ts               createApp({ config, templates, sentEmails, logger }): middleware chain
+  routes.ts            composition root: repositories → services → controllers → routers
   config/env.ts        environment variables, validated with zod
   common/              errors, logger, middleware (request-id, validate, not-found, error-handler)
-  storage/             TemplateStore interface + JsonFileStore
+  storage/             repository interfaces, Drizzle schema, Postgres repositories, db.json import
   modules/
-    templates/         templates CRUD + findTemplate() used by the template-scoped modules
+    templates/         templates CRUD + touch()/toSummary() used by the template-scoped modules
     tree/              a template's tree CRUD
     elements/          a template's reusable elements CRUD
-    generate/          tree → HTML rendering
+    generate/          tree → HTML rendering, GET /generated/:templateId.html
     sent-emails/       "send" (log only, no delivery yet) and the sent-emails log
-test/                  HTTP integration tests + fixtures
+drizzle/               SQL migrations (generated by drizzle-kit, applied on startup)
+scripts/               openapi.json writer, db.json import
+test/                  HTTP integration tests + fixtures; helpers/db.ts (PGlite test database)
 ```
 
-Dependencies are passed through constructors and wired in `routes.ts`, so every layer can be tested in isolation and the store can be swapped (for example for SQLite or Postgres) by implementing `TemplateStore`.
+Dependencies are passed through constructors and wired in `routes.ts`, so every layer can be tested in isolation.
+
+### Storage
+
+Postgres, through [Drizzle ORM](https://orm.drizzle.team) (`src/storage/schema.ts`):
+
+- `templates`: one row per template; the tree and elements are `jsonb` columns, the same shape as in the API.
+- `sent_emails`: the log, with a snapshot of the HTML. `template_id` has no foreign key, so entries outlive their template.
+
+Each request reads or writes one row, so the API is stateless and can run as several instances. A change to a template runs in a transaction that locks its row (`SELECT … FOR UPDATE`): concurrent changes to one template never lose writes, and a failed change writes nothing. Both tables have an identity column `seq` that orders rows with equal timestamps.
+
+To change the schema: edit `src/storage/schema.ts`, run `npm run db:generate` and commit the new file in `drizzle/`.
 
 ## Configuration
 
-| Variable      | Default       | Description                                                      |
-| ------------- | ------------- | ---------------------------------------------------------------- |
-| `PORT`        | `9000`        | HTTP port                                                        |
-| `DB_FILE`     | `./db.json`   | JSON storage file (created if missing)                           |
-| `PUBLIC_DIR`  | `./public`    | Static files; generated templates go to `<PUBLIC_DIR>/generated` |
-| `CORS_ORIGIN` | `*`           | `*` or a comma-separated list of allowed origins                 |
-| `BODY_LIMIT`  | `50mb`        | Max JSON body size                                               |
-| `LOG_LEVEL`   | `info`        | `fatal` … `trace`, or `silent`                                   |
-| `NODE_ENV`    | `development` | `development` enables pretty logs and stack traces in 500 errors |
+| Variable       | Default       | Description                                                                                 |
+| -------------- | ------------- | ------------------------------------------------------------------------------------------- |
+| `PORT`         | `9000`        | HTTP port                                                                                   |
+| `DATABASE_URL` | – (required)  | Postgres connection string, e.g. `postgres://postgres:postgres@localhost:5432/email_editor` |
+| `PUBLIC_DIR`   | `./public`    | Static example files (nothing is written there)                                             |
+| `CORS_ORIGIN`  | `*`           | `*` or a comma-separated list of allowed origins                                            |
+| `BODY_LIMIT`   | `50mb`        | Max JSON body size                                                                          |
+| `LOG_LEVEL`    | `info`        | `fatal` … `trace`, or `silent`                                                              |
+| `NODE_ENV`     | `development` | `development` enables pretty logs and stack traces in 500 errors                            |
 
 Invalid values stop the server at startup with a clear message.
 
@@ -94,6 +114,7 @@ Everything except `/health`, `/openapi.json` and `/sent-emails` belongs to one t
 | PATCH  | `/templates/:templateId/elements/:key`   | `{ title?, value? }`        | 204                         | 400, 404      |
 | DELETE | `/templates/:templateId/elements/:key`   | –                           | 204                         | 400, 404      |
 | POST   | `/templates/:templateId/generate`        | –                           | 200 `{ "url": "http://…" }` | 400, 404, 422 |
+| GET    | `/generated/:templateId.html`            | –                           | 200 HTML                    | 400, 404, 422 |
 | POST   | `/templates/:templateId/send`            | `{ to: string[], subject }` | 201 `SentEmailSummary`      | 400, 404, 422 |
 | GET    | `/sent-emails`                           | –                           | 200 `SentEmailSummary[]`    |               |
 | GET    | `/sent-emails/:id`                       | –                           | 200 `SentEmail`             | 400, 404      |
@@ -106,7 +127,7 @@ All values are strings (or arrays of strings); timestamps are ISO 8601.
 
 Template ids are generated by the server (`[A-Za-z0-9_-]`, up to 128 characters; anything else is a 400). Element and node keys in paths must be URL-encoded.
 
-`POST /templates/:templateId/generate` renders the tree (each child's `title` placeholder inside its parent's `value` is replaced with the child's rendered value), writes it to `<PUBLIC_DIR>/generated/<templateId>.html` and returns its URL. Deleting the template deletes that file.
+`POST /templates/:templateId/generate` checks that the tree renders (each child's `title` placeholder inside its parent's `value` is replaced with the child's rendered value) and returns the URL `/generated/<templateId>.html`. That URL renders the template from the database on every request, so it always shows the current version; nothing is written to disk. It stops working when the template is deleted. Sent emails keep their own snapshot of the HTML.
 
 `POST /templates/:templateId/send` takes 1–50 email addresses in `to` and a 1–300 character `subject`. **It does not deliver anything yet:** it renders the template and stores a log entry with a snapshot of the HTML and `status: "logged"`. `GET /sent-emails` lists entries newest first without the HTML; `GET /sent-emails/:id` includes it. Log entries stay after their template is deleted.
 
@@ -142,7 +163,17 @@ Every error uses the same shape. `requestId` matches the `X-Request-Id` response
 
 ### Migrating from v2 to v3
 
-v3 keeps any number of templates. On first start the server converts an existing `db.json` from the v2 shape `{ recipeTemplate: { tree, options } }` to `{ templates, sentEmails }`: the old tree and elements become one template named "Default template". Get its id from `GET /templates`. Each template has its own elements.
+v3 keeps any number of templates. `npm run db:import-json -- ./db.json` also accepts the v2 shape `{ recipeTemplate: { tree, options } }`: the old tree and elements become one template named "Default template". Get its id from `GET /templates`. Each template has its own elements.
+
+### Moving from db.json to Postgres
+
+Data used to live in `db.json` (`DB_FILE`). Import it once; existing ids are skipped, so running the import again adds nothing:
+
+```bash
+DATABASE_URL=postgres://… npm run db:import-json -- ./path/to/db.json
+```
+
+`DB_FILE` is gone; set `DATABASE_URL`. Generated HTML files in `<PUBLIC_DIR>/generated` are no longer written or needed: `/generated/<templateId>.html` is now served from the database.
 
 | v2                        | v3                                                                |
 | ------------------------- | ----------------------------------------------------------------- |
@@ -176,27 +207,26 @@ New in v3: `/templates` CRUD, `POST /templates/:templateId/send`, `GET /sent-ema
 
 ## Docker
 
-Production image (multi-stage, non-root, healthcheck on `/health`):
+Production image (multi-stage, non-root, healthcheck on `/health`). It holds no data: pass a Postgres `DATABASE_URL`. Migrations run on startup.
 
 ```bash
 docker build -t email-template-editor-nodejs .
-docker run -d -p 9000:9000 -v email-template-data:/app/data email-template-editor-nodejs
+docker run -d -p 9000:9000 -e DATABASE_URL=postgres://user:pass@db-host:5432/email_editor email-template-editor-nodejs
 ```
-
-Data lives in `/app/data/db.json`. Mount a volume there so it survives container re-creation. The image is seeded with the repository's `db.json`.
 
 ### Sample data
 
-The repository's `db.json` holds one template, "Default template": a complete No More To-Go "Weekly Menu" issue. The sent-emails log is empty.
+The repository's `db.json` (load it with `npm run db:import-json -- ./db.json`) holds one template, "Default template": a complete No More To-Go "Weekly Menu" issue. The sent-emails log is empty.
 
 - **Tree:** the root HTML has three slots (`{{items}}`, `{{items2}}`, `{{items3}}`). Each slot holds a two-column row with two recipe cards, six recipes in total. Each card's `{{link}}`, `{{image}}`, `{{title}}` and `{{subtitle}}` are filled.
 - **Elements:** `{{twoBlocks}}` (two-column row), `{{recipeCard}}` (photo, title and subtitle) and `{{textBlock}}` (a paragraph).
 
 Every child's title appears in its parent's HTML, and keys are unique. `POST /templates/:templateId/generate` renders the issue with no placeholders left over.
 
-Development with hot reload:
+Development with hot reload (Postgres 17 + the API; data is kept in the `pgdata` volume):
 
 ```bash
 docker compose up -d
+docker compose exec api npm run db:import-json -- ./db.json   # optional: sample data
 docker compose logs -f
 ```

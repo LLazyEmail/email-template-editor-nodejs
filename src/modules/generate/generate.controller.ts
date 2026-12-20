@@ -9,4 +9,10 @@ export class GenerateController {
     const { publicPath } = await this.service.generate(req.params.templateId);
     res.json({ url: `${req.protocol}://${req.get("host")}${publicPath}` });
   };
+
+  show = async (req: Request<TemplateParams>, res: Response): Promise<void> => {
+    // Render before setting the type: an error must go out as JSON.
+    const html = await this.service.render(req.params.templateId);
+    res.type("html").send(html);
+  };
 }

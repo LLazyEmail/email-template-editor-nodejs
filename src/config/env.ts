@@ -6,7 +6,9 @@ const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(9000),
-  DB_FILE: z.string().min(1).default("./db.json"),
+  DATABASE_URL: z
+    .string({ error: "DATABASE_URL is required, e.g. postgres://user:pass@localhost:5432/db" })
+    .min(1, "DATABASE_URL must not be empty"),
   PUBLIC_DIR: z.string().min(1).default("./public"),
   CORS_ORIGIN: z.string().min(1).default("*"),
   BODY_LIMIT: z.string().min(1).default("50mb"),
@@ -16,7 +18,8 @@ const envSchema = z.object({
 export interface AppConfig {
   nodeEnv: "development" | "production" | "test";
   port: number;
-  dbFile: string;
+  databaseUrl: string;
+  /** Static example files; nothing is written there. */
   publicDir: string;
   /** `true` allows any origin, otherwise an explicit allow-list. */
   corsOrigin: true | string[];
@@ -41,7 +44,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     nodeEnv: e.NODE_ENV,
     port: e.PORT,
-    dbFile: path.resolve(e.DB_FILE),
+    databaseUrl: e.DATABASE_URL,
     publicDir: path.resolve(e.PUBLIC_DIR),
     corsOrigin:
       e.CORS_ORIGIN === "*"

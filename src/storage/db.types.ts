@@ -36,12 +36,8 @@ export interface SentEmail {
   createdAt: string;
 }
 
-/** On-disk shape of db.json. */
+/** Shape of db.json, the old file storage that `npm run db:import-json` loads into Postgres. */
 export interface DbData {
   templates: Template[];
   sentEmails: SentEmail[];
-}
-
-export function createEmptyDb(): DbData {
-  return { templates: [], sentEmails: [] };
 }
