@@ -7,7 +7,7 @@ import { createApp } from "../src/app.js";
 import { createLogger } from "../src/common/logger.js";
 import { loadConfig } from "../src/config/env.js";
 import { buildOpenApiDocument } from "../src/openapi.js";
-import { PgSentEmailRepository, PgTemplateRepository } from "../src/storage/pg-repositories.js";
+import { createPgRepositories } from "../src/storage/pg-repositories.js";
 import { createTestDb, type TestDb } from "./helpers/db.js";
 
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
@@ -27,8 +27,7 @@ beforeAll(async () => {
   buildApp = () =>
     createApp({
       config,
-      templates: new PgTemplateRepository(testDb.db),
-      sentEmails: new PgSentEmailRepository(testDb.db),
+      ...createPgRepositories(testDb.db),
       logger: createLogger(config),
     });
   app = buildApp();
@@ -79,6 +78,17 @@ afterAll(async () => {
   await testDb.close();
 });
 
+/** Every documented operation as [method, path, operation]. */
+function operations(): [string, string, { security?: unknown[] }][] {
+  return Object.entries(buildOpenApiDocument().paths).flatMap(([route, item]) =>
+    METHODS.filter((m) => m in item).map((m): [string, string, { security?: unknown[] }] => [
+      m.toUpperCase(),
+      route,
+      (item as Record<string, { security?: unknown[] }>)[m]!,
+    ]),
+  );
+}
+
 describe("OpenAPI contract", () => {
   it("committed openapi.json is up to date (run `npm run openapi` after changing routes)", async () => {
     const committed = JSON.parse(
@@ -94,38 +104,28 @@ describe("OpenAPI contract", () => {
     expect(res.body).toEqual(buildOpenApiDocument());
   });
 
-  it("documents only operations the app actually has", async () => {
-    const { paths } = buildOpenApiDocument();
-
-    for (const [route, item] of Object.entries(paths)) {
-      for (const method of METHODS.filter((m) => m in item)) {
-        const url = route
-          .replace("{templateId}", "missing-template")
-          .replace("{key}", "missing-key")
-          .replace("{id}", "missing-id");
-        const res = await request(app)[method](url).send({});
-        const routeMissing =
-          res.status === 404 &&
-          String((res.body as { error?: { message?: string } }).error?.message).startsWith(
-            "Route ",
-          );
-
-        expect(routeMissing, `${method.toUpperCase()} ${route}`).toBe(false);
-      }
-    }
-  });
-
-  it("documents every route the app has (add new routes to buildOpenApiDocument())", () => {
+  it("documents every route the app has, and only those (see buildOpenApiDocument())", () => {
     const use = vi.spyOn(Router.prototype as { use: (...args: unknown[]) => unknown }, "use");
     const routes = listRoutes((buildApp() as unknown as { router: RouterLike }).router, use);
 
-    const { paths } = buildOpenApiDocument();
-    const documented = Object.entries(paths).flatMap(([route, item]) =>
-      METHODS.filter((m) => m in item).map((m) => `${m.toUpperCase()} ${route}`),
-    );
-
     // Sanity check: an empty or wrong list means Express internals changed, not that all is well.
     expect(routes).toContain("PATCH /templates/{templateId}/tree/nodes/{key}");
-    expect(routes.filter((route) => !documented.includes(route))).toEqual([]);
+    expect([...routes].sort()).toEqual(
+      operations()
+        .map(([method, url]) => `${method} ${url}`)
+        .sort(),
+    );
+  });
+
+  it("marks exactly the routes that work without a session as public", async () => {
+    for (const [method, route, operation] of operations()) {
+      // Ids that pass validation; with a session most of these would be a 404.
+      const url = route.replace(/\{\w+\}/g, "00000000-0000-4000-8000-000000000001");
+      const verb = method.toLowerCase() as (typeof METHODS)[number];
+      const res = await request(app)[verb](url).send({});
+
+      const { code } = (res.body as { error?: { code?: string } }).error ?? {};
+      expect(code === "UNAUTHORIZED", `${method} ${route}`).toBe(operation.security === undefined);
+    }
   });
 });

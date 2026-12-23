@@ -3,7 +3,7 @@
 > **Audience:** AI coding agents (Claude Code, Cursor, Copilot, Codex) and people working on this repository.
 > **Purpose:** enough context to make safe, consistent changes without rediscovering the layout.
 
-REST API for the [email template editor](https://github.com/LLazyEmail/email-template-editor-reactjs). It stores email templates (each with its own tree of template parts and its own library of reusable elements), renders a template into one HTML email and keeps a log of sent emails (logged only; nothing is delivered yet). Read [`README.md`](README.md) for configuration, the endpoint table and Docker.
+REST API for the [email template editor](https://github.com/LLazyEmail/email-template-editor-reactjs). Users sign in and work in workspaces. It stores email templates (each with its own tree of template parts and its own library of reusable elements), renders a template into one HTML email and keeps a log of sent emails (logged only; nothing is delivered yet). Read [`README.md`](README.md) for configuration, the endpoint table and Docker.
 
 **Stack:** Node 24 (`.nvmrc`), TypeScript 6 (strict, ESM, `NodeNext`), Express 5, zod 4, pino, Postgres + Drizzle ORM, Vitest + Supertest + PGlite, ESLint 10 + typescript-eslint, Prettier.
 
@@ -20,12 +20,15 @@ npm run build        # compile to dist/
 npm run openapi      # regenerate openapi.json after changing a route or schema
 npm run db:generate  # write a migration to drizzle/ after changing src/storage/schema.ts
 npm run db:import-json -- ./db.json   # import the old file storage (idempotent)
+npm run db:assign-workspace           # list workspaces; `-- <id>` moves rows without a workspace there
+npm run user:set-password -- <email>  # new password from stdin, signs the user out everywhere
 ```
 
 ## Architecture
 
 ```
-request → helmet → cors → request-id → pino-http → json → static
+request → helmet → cors → request-id → pino-http → trusted-origin → json → static
+        → access      src/routes.ts                      requireUser, then membership of the workspace
         → router      src/modules/<m>/<m>.router.ts      routes + validate({ body, params }) with zod
         → controller  src/modules/<m>/<m>.controller.ts  HTTP only: read req, write res
         → service     src/modules/<m>/<m>.service.ts     business rules, throws AppError
@@ -40,16 +43,26 @@ request → helmet → cors → request-id → pino-http → json → static
 
 ## Data and modules
 
-- Postgres tables (`src/storage/schema.ts`): `templates` (one row per template; `tree` and `elements` are `jsonb`) and `sent_emails` (no foreign key to `templates`: entries outlive the template). Both have an identity column `seq` that breaks ties between equal timestamps. Types in `src/storage/db.types.ts`: a `Template` is `{ id, name, tree, elements, createdAt, updatedAt }`.
+- Postgres tables (`src/storage/schema.ts`): `users`, `sessions`, `workspaces`, `workspace_members`, `templates` (one row per template; `tree` and `elements` are `jsonb`) and `sent_emails` (no foreign key to `templates`: entries outlive the template). The last two have a `workspace_id` (null: assigned to none, invisible to everyone) and an identity column `seq` that breaks ties between equal timestamps. Types in `src/storage/db.types.ts`: a `Template` is `{ id, workspaceId, name, tree, elements, createdAt, updatedAt }`.
 - `db.json` is sample data and the format of the old file storage. `npm run db:import-json` loads it (`src/storage/json-import.ts`; `normalize()` also turns the v2 `recipeTemplate` into one "Default template").
-- Modules: `templates` (CRUD), `tree`, `elements`, `generate` and `sent-emails`.
+- Modules: `auth`, `workspaces`, `templates` (CRUD), `tree`, `elements`, `generate` and `sent-emails`.
 - Template-scoped routers (`tree`, `elements`, `generate`, the `send` router of `sent-emails`) are mounted under `/templates/:templateId/...` in `src/routes.ts`. They use `Router({ mergeParams: true })` and validate `templateId` with `templateParamsSchema` (extend it for routes with more params, e.g. `nodeParamsSchema`).
 - Services read a template with `templates.get(templateId)` and change it with `templates.update(templateId, (template) => { … })`; both throw 404 NOT_FOUND for an unknown id. `update` runs in a transaction with the row locked, and a throw inside the callback rolls it back. Call `touch(template)` (`src/modules/templates/templates.helpers.ts`) after every change to a template's name, tree or elements. Node and element keys are unique within a template.
 - `generate` writes no files: it returns `/generated/<templateId>.html`, which renders the template's current tree from the database on every request. `PUBLIC_DIR` only holds static examples. Sent-email entries keep a snapshot of the HTML and the template name and survive template deletion.
 
+## Authentication and access
+
+- `src/routes.ts` mounts the public routes (`/health`, `/openapi.json`, `/auth`, `/generated`) first and then `requireUser`, so **a new route needs a session by default**. Do not mount anything public below that line, or anything private above it.
+- Access is checked once per prefix: `/workspaces/:workspaceId`, `/templates/:templateId` and `/sent-emails/:id` (`src/modules/workspaces/access.ts`). Routes below them are covered; services do not check again. A route with another kind of id needs its own check. Admin-only routes add `requireWorkspaceRole(workspaces, "admin")`.
+- Outsiders get the same 404 as for something that does not exist; 403 is for members who are not admins.
+- `currentUser(req)` is the signed-in user.
+- Sessions: a random token in an `HttpOnly`, `SameSite=Lax` cookie; the database has only its hash. Passwords: scrypt (`src/modules/auth/password.ts`). Never log or return either.
+- `/generated/:templateId.html` is user-written HTML on the API's own origin. Its `Content-Security-Policy: sandbox` keeps scripts in it from using the visitor's session: do not remove it, and do not add `allow-scripts` or `allow-same-origin`.
+- `CORS_ORIGIN` is an explicit list; changes from other origins are refused (`trusted-origin.ts`).
+
 ## API contract
 
-- **Source of truth:** [`openapi.json`](openapi.json), generated from the zod schemas and served at `GET /openapi.json`. `test/openapi.test.ts` fails if the committed file is stale, documents a route the app does not have, or misses a route the app has.
+- **Source of truth:** [`openapi.json`](openapi.json), generated from the zod schemas and served at `GET /openapi.json`. `test/openapi.test.ts` fails if the committed file is stale, documents a route the app does not have, or misses a route the app has, or marks the wrong routes as public.
 - The frontend's request types (`src/api/main.types.ts` in the frontend repo) must match it. A breaking change here needs a matching frontend PR.
 - Errors are always `{ error: { code, message, details?, requestId } }` (see `src/common/middleware/error-handler.ts`).
 - Keys in paths are URL-encoded by the client.
@@ -61,7 +74,7 @@ request → helmet → cors → request-id → pino-http → json → static
 - Persistence only through the repository interfaces (`src/storage/repositories.ts`); services never import Drizzle. Schema changes: edit `src/storage/schema.ts`, run `npm run db:generate`, commit the migration in `drizzle/` (never edit an applied migration).
 - No `console.*` (ESLint `no-console`); log with the request logger `req.log` or the injected `logger`.
 - ESM with `.js` extensions in relative imports (`NodeNext`). `import type` for types (`consistent-type-imports`).
-- Tests: HTTP behavior in `test/*.test.ts` with Supertest against `createApp()` and repositories over PGlite (`createTestDb()` from `test/helpers/db.ts`: one per file, `reset()` before each test); pure logic next to the code (`*.test.ts`). Tests never need a Postgres server.
+- Tests: HTTP behavior in `test/*.test.ts` with Supertest against `createApp()` and repositories over PGlite (`createTestDb()` from `test/helpers/db.ts`: one per file, `reset()` before each test); pure logic next to the code (`*.test.ts`). Tests never need a Postgres server. `test/helpers/users.ts`: `seedWorkspace()` creates Ada (admin of `WORKSPACE_ID`) and Eve (in no workspace), `as(app, EVE)` sends requests as one of them.
 - Keep `README.md`'s endpoint table in sync with `openapi.json`.
 
 ## Agent tooling

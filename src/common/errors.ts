@@ -20,6 +20,18 @@ export class ValidationError extends AppError {
   }
 }
 
+export class UnauthorizedError extends AppError {
+  constructor(message = "Sign in to continue", code = "UNAUTHORIZED") {
+    super(401, code, message);
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = "You do not have permission to do this", code = "FORBIDDEN") {
+    super(403, code, message);
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = "Resource not found", details?: unknown) {
     super(404, "NOT_FOUND", message, details);

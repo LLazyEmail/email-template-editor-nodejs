@@ -1,6 +1,6 @@
 {
   "name": "email-template-editor-nodejs",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "REST API for the LLazyEmail email template editor",
   "private": true,
   "type": "module",
@@ -17,6 +17,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:import-json": "tsx --env-file-if-exists=.env scripts/import-json.ts",
+    "db:assign-workspace": "tsx --env-file-if-exists=.env scripts/assign-workspace.ts",
+    "user:set-password": "tsx --env-file-if-exists=.env scripts/set-password.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -34,9 +36,11 @@
   },
   "homepage": "https://github.com/LLazyEmail/email-template-editor-nodejs#readme",
   "dependencies": {
+    "cookie": "^2.0.2",
     "cors": "^2.8.6",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
     "helmet": "^8.3.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

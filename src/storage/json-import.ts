@@ -71,6 +71,7 @@ export function normalize(parsed: unknown, now = new Date().toISOString()): DbDa
         const createdAt = timestampOr(template.createdAt, now);
         return {
           id: template.id as string,
+          workspaceId: null,
           name: stringOr(template.name, UNTITLED_TEMPLATE_NAME),
           tree: arrayOr<TreeNode>(template.tree),
           elements: arrayOr<Element>(template.elements),

@@ -27,13 +27,13 @@ export class SentEmailsService {
       createdAt: new Date().toISOString(),
     };
     const entry: SentEmail = { ...summary, html };
-    await this.sentEmails.add(entry);
+    await this.sentEmails.add(entry, template.workspaceId);
     return summary;
   }
 
   /** Summaries (without html), newest first. */
-  async list(): Promise<SentEmailSummary[]> {
-    return this.sentEmails.list();
+  async list(workspaceId: string): Promise<SentEmailSummary[]> {
+    return this.sentEmails.list(workspaceId);
   }
 
   async get(id: string): Promise<SentEmail> {

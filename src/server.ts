@@ -2,7 +2,7 @@ import { createApp } from "./app.js";
 import { createLogger } from "./common/logger.js";
 import { loadConfig } from "./config/env.js";
 import { connectPostgres } from "./storage/database.js";
-import { PgSentEmailRepository, PgTemplateRepository } from "./storage/pg-repositories.js";
+import { createPgRepositories } from "./storage/pg-repositories.js";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -18,9 +18,8 @@ async function main(): Promise<void> {
 
   const app = createApp({
     config,
-    templates: new PgTemplateRepository(postgres.db),
-    sentEmails: new PgSentEmailRepository(postgres.db),
     logger,
+    ...createPgRepositories(postgres.db),
   });
   const server = app.listen(config.port, () => {
     logger.info({ port: config.port }, "Server listening");
