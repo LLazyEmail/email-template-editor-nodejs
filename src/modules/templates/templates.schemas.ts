@@ -25,6 +25,7 @@ export const timestampSchema = z
 
 export const templateSummarySchema = z.object({
   id: z.string(),
+  workspaceId: z.string(),
   name: z.string(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,

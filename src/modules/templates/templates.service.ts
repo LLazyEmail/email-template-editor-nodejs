@@ -8,14 +8,15 @@ export class TemplatesService {
   constructor(private readonly templates: TemplateRepository) {}
 
   /** Summaries (no tree or elements), most recently changed first. */
-  async list(): Promise<TemplateSummary[]> {
-    return (await this.templates.list()).map(toSummary);
+  async list(workspaceId: string): Promise<TemplateSummary[]> {
+    return (await this.templates.list(workspaceId)).map(toSummary);
   }
 
-  async create(name: string): Promise<TemplateSummary> {
+  async create(workspaceId: string, name: string): Promise<TemplateSummary> {
     const now = new Date().toISOString();
     const template: Template = {
       id: randomUUID(),
+      workspaceId,
       name,
       tree: [],
       elements: [],

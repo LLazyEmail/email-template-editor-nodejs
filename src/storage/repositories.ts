@@ -13,8 +13,8 @@ import type {
  * whole database.
  */
 export interface TemplateRepository {
-  /** All templates, most recently changed first (later-created first on equal timestamps). */
-  list(): Promise<Template[]>;
+  /** A workspace's templates, last changed first (later-created first on equal timestamps). */
+  list(workspaceId: string): Promise<Template[]>;
   /** The template with `id`, or NotFoundError. */
   get(id: string): Promise<Template>;
   create(template: Template): Promise<void>;
@@ -33,9 +33,10 @@ export interface TemplateRepository {
 export type SentEmailSummary = Omit<SentEmail, "html">;
 
 export interface SentEmailRepository {
-  add(entry: SentEmail): Promise<void>;
-  /** Entries without html, newest first (later entry first on equal timestamps). */
-  list(): Promise<SentEmailSummary[]>;
+  /** `workspaceId` is the template's workspace. */
+  add(entry: SentEmail, workspaceId: string | null): Promise<void>;
+  /** A workspace's entries without html, newest first (later entry first on equal timestamps). */
+  list(workspaceId: string): Promise<SentEmailSummary[]>;
   /** The entry with its html, or NotFoundError. */
   get(id: string): Promise<SentEmail>;
 }

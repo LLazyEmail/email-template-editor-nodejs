@@ -1,13 +1,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "../../test/helpers/db.js";
+import { WORKSPACE_ID, seedWorkspace } from "../../test/helpers/users.js";
 import { NotFoundError } from "../common/errors.js";
 import type { SentEmail, Template } from "./db.types.js";
-import { PgSentEmailRepository, PgTemplateRepository } from "./pg-repositories.js";
+import {
+  PgSentEmailRepository,
+  PgTemplateRepository,
+  createPgRepositories,
+} from "./pg-repositories.js";
 
 const at = (day: string) => `2026-01-${day}T00:00:00.000Z`;
 
 const template = (id: string, updatedAt = at("01")): Template => ({
   id,
+  workspaceId: WORKSPACE_ID,
   name: `Template ${id}`,
   tree: [{ key: "1", title: "root", value: "<p>{{a}}</p>", children: [] }],
   elements: [{ key: "el-1", title: "{{a}}", value: "A" }],
@@ -40,6 +46,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await testDb.reset();
+  await seedWorkspace(createPgRepositories(testDb.db));
 });
 
 afterAll(async () => {
@@ -64,7 +71,12 @@ describe("PgTemplateRepository", () => {
     await templates.create(template("new", at("05")));
     await templates.create(template("tie-2", at("03")));
 
-    expect((await templates.list()).map((t) => t.id)).toEqual(["new", "tie-2", "tie-1", "old"]);
+    expect((await templates.list(WORKSPACE_ID)).map((t) => t.id)).toEqual([
+      "new",
+      "tie-2",
+      "tie-1",
+      "old",
+    ]);
   });
 
   it("update saves the mutated template and returns the mutator's result", async () => {
@@ -155,17 +167,17 @@ describe("PgTemplateRepository", () => {
 
 describe("PgSentEmailRepository", () => {
   it("adds an entry and reads it back with its html", async () => {
-    await sentEmails.add(sentEmail(uuid(1)));
+    await sentEmails.add(sentEmail(uuid(1)), WORKSPACE_ID);
     expect(await sentEmails.get(uuid(1))).toEqual(sentEmail(uuid(1)));
   });
 
   it("lists entries without html, the newest first, the later first on equal timestamps", async () => {
-    await sentEmails.add(sentEmail(uuid(1), at("01")));
-    await sentEmails.add(sentEmail(uuid(2), at("03")));
-    await sentEmails.add(sentEmail(uuid(3), at("02")));
-    await sentEmails.add(sentEmail(uuid(4), at("03")));
+    await sentEmails.add(sentEmail(uuid(1), at("01")), WORKSPACE_ID);
+    await sentEmails.add(sentEmail(uuid(2), at("03")), WORKSPACE_ID);
+    await sentEmails.add(sentEmail(uuid(3), at("02")), WORKSPACE_ID);
+    await sentEmails.add(sentEmail(uuid(4), at("03")), WORKSPACE_ID);
 
-    const list = await sentEmails.list();
+    const list = await sentEmails.list(WORKSPACE_ID);
     expect(list.map((e) => e.id)).toEqual([uuid(4), uuid(2), uuid(3), uuid(1)]);
     expect(list[3]).toEqual({ ...sentEmail(uuid(1), at("01")), html: undefined });
     expect(list[3]).not.toHaveProperty("html");
@@ -177,8 +189,8 @@ describe("PgSentEmailRepository", () => {
 
   it("keeps entries when their template is deleted", async () => {
     await templates.create(template("t1"));
-    await sentEmails.add(sentEmail(uuid(1)));
+    await sentEmails.add(sentEmail(uuid(1)), WORKSPACE_ID);
     await templates.delete("t1");
-    expect(await sentEmails.list()).toHaveLength(1);
+    expect(await sentEmails.list(WORKSPACE_ID)).toHaveLength(1);
   });
 });

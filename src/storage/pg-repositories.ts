@@ -25,6 +25,7 @@ type TemplateRow = typeof templates.$inferSelect;
 
 const toTemplate = (row: TemplateRow): Template => ({
   id: row.id,
+  workspaceId: row.workspaceId,
   name: row.name,
   tree: row.tree,
   elements: row.elements,
@@ -34,6 +35,7 @@ const toTemplate = (row: TemplateRow): Template => ({
 
 const toTemplateRow = (template: Template) => ({
   id: template.id,
+  workspaceId: template.workspaceId,
   name: template.name,
   tree: template.tree,
   elements: template.elements,
@@ -46,10 +48,11 @@ const templateNotFound = (id: string) => new NotFoundError(`Template "${id}" not
 export class PgTemplateRepository implements TemplateRepository {
   constructor(private readonly db: Database) {}
 
-  async list(): Promise<Template[]> {
+  async list(workspaceId: string): Promise<Template[]> {
     const rows = await this.db
       .select()
       .from(templates)
+      .where(eq(templates.workspaceId, workspaceId))
       .orderBy(desc(templates.updatedAt), desc(templates.seq));
     return rows.map(toTemplate);
   }
@@ -73,7 +76,7 @@ export class PgTemplateRepository implements TemplateRepository {
       const template = toTemplate(row);
       // A throw here rolls the transaction back: nothing is written.
       const result = await mutate(template);
-      // The id and createdAt are not meant to change.
+      // The id, workspace and createdAt are not meant to change.
       await tx
         .update(templates)
         .set({
@@ -100,7 +103,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 const sentEmailNotFound = (id: string) => new NotFoundError(`Sent email "${id}" not found`);
 
-/** Every column of a log entry except html and seq. */
+/** Every column of a log entry except html, workspace_id and seq. */
 const summaryColumns = {
   id: sentEmails.id,
   templateId: sentEmails.templateId,
@@ -114,14 +117,17 @@ const summaryColumns = {
 export class PgSentEmailRepository implements SentEmailRepository {
   constructor(private readonly db: Database) {}
 
-  async add(entry: SentEmail): Promise<void> {
-    await this.db.insert(sentEmails).values({ ...entry, createdAt: new Date(entry.createdAt) });
+  async add(entry: SentEmail, workspaceId: string | null): Promise<void> {
+    await this.db
+      .insert(sentEmails)
+      .values({ ...entry, workspaceId, createdAt: new Date(entry.createdAt) });
   }
 
-  async list(): Promise<SentEmailSummary[]> {
+  async list(workspaceId: string): Promise<SentEmailSummary[]> {
     const rows = await this.db
       .select(summaryColumns)
       .from(sentEmails)
+      .where(eq(sentEmails.workspaceId, workspaceId))
       .orderBy(desc(sentEmails.createdAt), desc(sentEmails.seq));
     return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
   }

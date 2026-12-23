@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import type { WorkspaceParams } from "../workspaces/workspaces.schemas.js";
 import type {
   CreateTemplateBody,
   TemplateParams,
@@ -9,13 +10,13 @@ import type { TemplatesService } from "./templates.service.js";
 export class TemplatesController {
   constructor(private readonly service: TemplatesService) {}
 
-  list = async (_req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.list());
+  list = async (req: Request<WorkspaceParams>, res: Response): Promise<void> => {
+    res.json(await this.service.list(req.params.workspaceId));
   };
 
-  create = async (req: Request, res: Response): Promise<void> => {
+  create = async (req: Request<WorkspaceParams>, res: Response): Promise<void> => {
     const { name } = req.body as CreateTemplateBody;
-    res.status(201).json(await this.service.create(name));
+    res.status(201).json(await this.service.create(req.params.workspaceId, name));
   };
 
   get = async (req: Request<TemplateParams>, res: Response): Promise<void> => {

@@ -6,6 +6,9 @@ export function touch(template: Template): void {
   template.updatedAt = new Date().toISOString();
 }
 
-export function toSummary({ id, name, createdAt, updatedAt }: Template): TemplateSummary {
-  return { id, name, createdAt, updatedAt };
+export function toSummary(template: Template): TemplateSummary {
+  const { id, workspaceId, name, createdAt, updatedAt } = template;
+  // Access checks let nobody reach a template without a workspace.
+  if (workspaceId === null) throw new Error(`Template "${id}" has no workspace`);
+  return { id, workspaceId, name, createdAt, updatedAt };
 }

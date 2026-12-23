@@ -41,6 +41,8 @@ export interface WorkspaceMember {
 /** One email template: its own tree and its own library of reusable elements. */
 export interface Template {
   id: string;
+  /** Null: not assigned to a workspace, so nobody has access (see `npm run db:assign-workspace`). */
+  workspaceId: string | null;
   name: string;
   tree: TreeNode[];
   elements: Element[];

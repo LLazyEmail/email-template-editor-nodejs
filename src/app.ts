@@ -9,16 +9,14 @@ import { REQUEST_ID_HEADER, requestId } from "./common/middleware/request-id.js"
 import { trustedOrigin } from "./common/middleware/trusted-origin.js";
 import type { AppConfig } from "./config/env.js";
 import { createRoutes } from "./routes.js";
-import type { SentEmailRepository, TemplateRepository } from "./storage/repositories.js";
+import type { Repositories } from "./storage/repositories.js";
 
-export interface AppDeps {
+export interface AppDeps extends Repositories {
   config: AppConfig;
-  templates: TemplateRepository;
-  sentEmails: SentEmailRepository;
   logger: Logger;
 }
 
-export function createApp({ config, templates, sentEmails, logger }: AppDeps): Express {
+export function createApp({ config, logger, ...repositories }: AppDeps): Express {
   const app = express();
 
   app.disable("x-powered-by");
@@ -50,7 +48,7 @@ export function createApp({ config, templates, sentEmails, logger }: AppDeps): E
   // Static examples only; nothing is written to this directory.
   app.use(express.static(config.publicDir));
 
-  app.use(createRoutes({ templates, sentEmails }));
+  app.use(createRoutes({ config, ...repositories }));
 
   app.use(notFound());
   app.use(errorHandler({ logger, exposeStack: config.nodeEnv === "development" }));
