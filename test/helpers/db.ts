@@ -24,7 +24,11 @@ export async function createTestDb(): Promise<TestDb> {
   return {
     db,
     reset: async () => {
-      await db.execute(sql`TRUNCATE ${schema.templates}, ${schema.sentEmails} RESTART IDENTITY`);
+      const { users, workspaces, templates, sentEmails } = schema;
+      // CASCADE also empties sessions and workspace_members.
+      await db.execute(
+        sql`TRUNCATE ${users}, ${workspaces}, ${templates}, ${sentEmails} RESTART IDENTITY CASCADE`,
+      );
     },
     close: () => client.close(),
   };

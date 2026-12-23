@@ -11,6 +11,33 @@ export interface Element {
   value: string;
 }
 
+export interface User {
+  id: string;
+  /** Lowercase. */
+  email: string;
+  name: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+/** admin: also manages members and the workspace itself. member: works with the templates. */
+export type WorkspaceRole = "admin" | "member";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+/** A user in a workspace. */
+export interface WorkspaceMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  joinedAt: string;
+}
+
 /** One email template: its own tree and its own library of reusable elements. */
 export interface Template {
   id: string;
