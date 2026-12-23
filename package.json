@@ -17,6 +17,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:import-json": "tsx --env-file-if-exists=.env scripts/import-json.ts",
+    "db:assign-workspace": "tsx --env-file-if-exists=.env scripts/assign-workspace.ts",
+    "user:set-password": "tsx --env-file-if-exists=.env scripts/set-password.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
