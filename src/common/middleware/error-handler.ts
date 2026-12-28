@@ -31,6 +31,11 @@ function toHttp(err: unknown): {
   if (httpErr.type === "entity.too.large") {
     return { status: 413, code: "PAYLOAD_TOO_LARGE", message: "Request body is too large" };
   }
+  // The router marks a malformed percent-escape in a path parameter (e.g. "%ZZ") as status 400,
+  // but does not set expose, so it is matched explicitly instead of falling through to 500.
+  if (err instanceof URIError && status === 400) {
+    return { status: 400, code: "BAD_REQUEST", message: "Malformed URL encoding in request path" };
+  }
   if (httpErr.type === "entity.parse.failed") {
     return { status: 400, code: "INVALID_JSON", message: "Request body is not valid JSON" };
   }
