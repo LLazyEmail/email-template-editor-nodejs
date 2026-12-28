@@ -314,3 +314,7 @@ docker compose up -d
 docker compose exec api npm run db:import-json -- ./db.json   # optional: sample data
 docker compose logs -f
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the pull request workflow. This project is licensed under the [ISC License](LICENSE).
